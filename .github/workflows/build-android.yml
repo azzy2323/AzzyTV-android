@@ -1,3 +1,4 @@
+
 name: Build CleanYourTV APK
 
 on:
@@ -10,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Download CleanYourTV
@@ -26,6 +27,9 @@ jobs:
           java-version: '17'
 
       - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android Packages
         run: |
           sdkmanager "platforms;android-34" "build-tools;34.0.0"
 
@@ -39,6 +43,10 @@ jobs:
         run: |
           mkdir -p output
           cp launcher/app/build/outputs/apk/release/app-release.apk output/CleanYourTV.apk
+
+      - name: Verify APK
+        run: |
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify output/CleanYourTV.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
