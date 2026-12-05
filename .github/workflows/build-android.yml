@@ -1,4 +1,3 @@
-
 name: Build CleanYourTV APK
 
 on:
@@ -33,6 +32,24 @@ jobs:
         run: |
           sdkmanager "platforms;android-34" "build-tools;34.0.0"
 
+      - name: Enable App Library
+        run: |
+          CONFIG="launcher/app/src/main/res/values/config.xml"
+
+          sed -i 's/name="app_library">false/name="app_library">true/' "$CONFIG"
+
+          sed -i 's/name="library_button">false/name="library_button">true/' "$CONFIG"
+
+          sed -i 's/name="library_ok_opens">false/name="library_ok_opens">true/' "$CONFIG"
+
+          sed -i 's/name="show_home_settings_shortcut">false/name="show_home_settings_shortcut">true/' "$CONFIG"
+
+          sed -i '/<string-array name="library_apps" translatable="false">/a\        <item>com.android.chrome</item>' "$CONFIG"
+
+          grep 'name="app_library">true' "$CONFIG"
+          grep 'name="library_button">true' "$CONFIG"
+          grep 'name="library_ok_opens">true' "$CONFIG"
+
       - name: Build APK
         working-directory: launcher
         run: |
@@ -51,5 +68,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: CleanYourTV-Android-TV
+          name: CleanYourTV-Android-TV-V2
           path: output/CleanYourTV.apk
