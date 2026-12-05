@@ -1,4 +1,4 @@
-name: Build CleanYourTV APK
+name: Build Universal TV V3
 
 on:
   workflow_dispatch:
@@ -11,62 +11,267 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-
     steps:
       - name: Download CleanYourTV
         uses: actions/checkout@v4
         with:
           repository: Gathin23/cleanyourtv
           ref: main
-
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
-
       - name: Install Android Packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - name: Prepare V3 and Lite sources
         run: |
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import re, os
+          root=Path('launcher')
+          gradle=root/'app/build.gradle'
+          g=gradle.read_text()
+          g,n=re.subn(r'(?m)^([ 	]*)versionCode \d+\s*$',lambda m:m[1]+'versionCode '+str(1000+int(os.environ.get('GITHUB_RUN_NUMBER','1'))),g,count=1)
+          if n!=1: raise RuntimeError('versionCode missing')
+          g,n=re.subn(r"(?m)^([ 	]*)versionName '[^']+'\s*$",lambda m:m[1]+"versionName 'Universal V3'",g,count=1)
+          if n!=1: raise RuntimeError('versionName missing')
+          gradle.write_text(g)
+          app=root/'app/src/main'
+          config=app/'res/values/config.xml'
+          s=config.read_text()
+          flags={'app_library':True,'library_button':True,'library_ok_opens':True,'show_home_settings_shortcut':True,'launcher_settings_button':True,'animations':False,'advanced_effects':False,'reduced_motion':True,'focus_overshoot':False,'ambient_glow':False,'glow_snap':True,'app_glow':False,'fade_rows':False,'cinematic_home':False,'wallpaper_true_color':False}
+          for key,val in flags.items():
+              s,n=re.subn(r'(<bool name="'+key+r'">)(?:true|false)(</bool>)',lambda m:m[1]+str(val).lower()+m[2],s)
+              if n!=1: raise RuntimeError('Config key missing: '+key)
+          s,n=re.subn(r'(<string-array name="library_apps" translatable="false">)',r'\1\n        <item>com.android.chrome</item>',s,count=1)
+          if n!=1: raise RuntimeError('library_apps missing')
+          config.write_text(s)
+          manifest=app/'AndroidManifest.xml'
+          s=manifest.read_text(); assert '</application>' in s
+          s=s.replace('</application>','<activity android:name=".OptimizerActivity" android:exported="false" android:screenOrientation="landscape" />\n    </application>');manifest.write_text(s)
+          layout=app/'res/layout/activity_launcher_settings.xml'
+          s=layout.read_text(); marker='    </LinearLayout>\n</ScrollView>'
+          assert marker in s
+          s=s.replace(marker,'        <TextView android:id="@+id/optimizerChoice" style="@style/SettingsRow" android:layout_marginTop="18dp" android:text="TV Optimizasyon Merkezi" />\n'+marker);layout.write_text(s)
+          source=app/'java/com/gathin/tvhome/LauncherSettingsActivity.java'
+          s=source.read_text(); marker='setContentView(R.layout.activity_launcher_settings);'; assert marker in s
+          s=s.replace(marker,marker+'\n        findViewById(R.id.optimizerChoice).setOnClickListener(v -> startActivity(new Intent(this, OptimizerActivity.class)));',1);source.write_text(s)
+          PYCODE
+          mkdir -p launcher/lite/src/main/java/com/universaltv/lite
+          printf "\ninclude ':lite'\n" >> launcher/settings.gradle
+          cat > launcher/app/src/main/java/com/gathin/tvhome/OptimizerActivity.java <<'TVSOURCE'
+          package com.gathin.tvhome;
 
-      - name: Enable App Library
-        run: |
-          CONFIG="launcher/app/src/main/res/values/config.xml"
+          import android.app.Activity;
+          import android.app.ActivityManager;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.content.Context;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.content.pm.PackageInfo;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.os.StatFs;
+          import android.provider.Settings;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.StateListDrawable;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Comparator;
+          import java.util.HashMap;
+          import java.util.Locale;
+          import java.io.File;
+          import java.io.InputStream;
+          import java.io.FileOutputStream;
+          import java.util.HashSet;
+          import java.util.zip.ZipFile;
+          import java.util.zip.ZipEntry;
+          import java.util.Enumeration;
 
-          sed -i 's/name="app_library">false/name="app_library">true/' "$CONFIG"
-
-          sed -i 's/name="library_button">false/name="library_button">true/' "$CONFIG"
-
-          sed -i 's/name="library_ok_opens">false/name="library_ok_opens">true/' "$CONFIG"
-
-          sed -i 's/name="show_home_settings_shortcut">false/name="show_home_settings_shortcut">true/' "$CONFIG"
-
-          sed -i '/<string-array name="library_apps" translatable="false">/a\        <item>com.android.chrome</item>' "$CONFIG"
-
-          grep 'name="app_library">true' "$CONFIG"
-          grep 'name="library_button">true' "$CONFIG"
-          grep 'name="library_ok_opens">true' "$CONFIG"
-
-      - name: Build APK
+          public final class OptimizerActivity extends Activity {
+              private LinearLayout panel;
+              private TextView report;
+              private static final int PICK_APK = 7;
+              private static final long MAX_APK = 256L * 1024 * 1024;
+              private int dp(int n) { return (int)(n * getResources().getDisplayMetrics().density + .5f); }
+              private String mb(long bytes) { return String.format(Locale.US, "%.0f MB", bytes / 1048576.0); }
+              @Override public void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setFillViewport(true);
+                  scroll.setBackgroundColor(Color.rgb(12,16,24));
+                  panel = new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setPadding(dp(28),dp(18),dp(28),dp(24));
+                  scroll.addView(panel);
+                  setContentView(scroll);
+                  label("Universal TV V3", 28);
+                  report = label("", 17);
+                  button("Cihaz bilgilerini yenile", v -> refresh());
+                  button("Uygulamalar / aç veya yönet", v -> apps());
+                  button("Depolama ve temizlik ayarları", v -> open(new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)));
+                  button("Sistem uygulama ayarları", v -> open(new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)));
+                  button("Varsayılan ana ekran", v -> open(new Intent(Settings.ACTION_HOME_SETTINGS)));
+                  button("TV ayarları", v -> open(new Intent(Settings.ACTION_SETTINGS)));
+                  button("Geliştirici seçenekleri / animasyon", v -> {
+                      new AlertDialog.Builder(this).setTitle("Sistem animasyonları")
+                          .setMessage("Geliştirici seçeneklerinde pencere, geçiş ve animatör ölçeklerini 0.5x veya kapalı yapabilirsiniz. Önceki değerleri not edin. Bu işlem Android sürümünü değiştirmez.")
+                          .setPositiveButton("Ayarları aç", (d,w) -> open(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)))
+                          .setNegativeButton("Vazgeç", null).show();
+                  });
+                  button("USB / dosyadan APK uyumluluğunu incele", v -> {
+                      Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                      openForResult(pick);
+                  });
+                  label("Sistem uygulamaları otomatik silinmez. APK inceleme kurulumu başlatmaz. Sistem ayarlarının kullanılabilirliği TV modeline bağlıdır.", 14);
+                  refresh();
+              }
+              @Override protected void onResume() { super.onResume(); if(report != null) refresh(); }
+              private TextView label(String s,int size) {
+                  TextView t = new TextView(this); t.setText(s); t.setTextSize(size); t.setTextColor(Color.WHITE);
+                  t.setPadding(0,dp(8),0,dp(8)); panel.addView(t); return t;
+              }
+              private GradientDrawable bg(int color) {
+                  GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(8)); return d;
+              }
+              private void button(String s, View.OnClickListener listener) {
+                  Button b = new Button(this); b.setAllCaps(false); b.setText(s); b.setTextColor(Color.WHITE); b.setTextSize(17);
+                  StateListDrawable states = new StateListDrawable();
+                  states.addState(new int[]{android.R.attr.state_focused},bg(Color.rgb(35,92,174)));
+                  states.addState(new int[]{},bg(Color.rgb(31,40,56))); b.setBackground(states);
+                  b.setFocusable(true); b.setOnClickListener(listener);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1,dp(54)); lp.setMargins(0,dp(4),0,dp(4)); panel.addView(b,lp);
+              }
+              private void refresh() {
+                  ActivityManager am = (ActivityManager)getSystemService(Context.ACTIVITY_SERVICE);
+                  ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo(); am.getMemoryInfo(mi);
+                  StatFs fs = new StatFs(Environment.getDataDirectory().getAbsolutePath());
+                  report.setText(Build.MANUFACTURER + " " + Build.MODEL + "\nAndroid " + Build.VERSION.RELEASE + " / API " + Build.VERSION.SDK_INT
+                      + "\nRAM: " + mb(mi.availMem) + " kullanılabilir / " + mb(mi.totalMem)
+                      + "\nDepolama: " + mb(fs.getAvailableBytes()) + " boş / " + mb(fs.getTotalBytes())
+                      + "\nCPU: " + Runtime.getRuntime().availableProcessors() + " mantıksal çekirdek / " + android.text.TextUtils.join(", ", Build.SUPPORTED_ABIS)
+                      + (mi.lowMemory ? "\nDüşük bellek uyarısı: kullanılmayan uygulamaları gözden geçirin." : ""));
+              }
+              private void open(Intent intent) {
+                  try { startActivity(intent); } catch (RuntimeException e) { Toast.makeText(this,"Bu ekran TV tarafından desteklenmiyor.",Toast.LENGTH_LONG).show(); }
+              }
+              private void openForResult(Intent intent) {
+                  try { startActivityForResult(intent,PICK_APK); } catch(RuntimeException e) { Toast.makeText(this,"Dosya seçici bulunamadı. TV'nin dosya yöneticisini kullanın.",Toast.LENGTH_LONG).show(); }
+              }
+              private void apps() {
+                  PackageManager pm = getPackageManager(); HashMap<String,ResolveInfo> map = new HashMap<>();
+                  for (String category : new String[]{Intent.CATEGORY_LAUNCHER,Intent.CATEGORY_LEANBACK_LAUNCHER}) {
+                      for (ResolveInfo ri : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category),0)) {
+                          if (!getPackageName().equals(ri.activityInfo.packageName)) map.put(ri.activityInfo.packageName,ri);
+                      }
+                  }
+                  ArrayList<ResolveInfo> list = new ArrayList<>(map.values());
+                  Collections.sort(list,new ResolveInfo.DisplayNameComparator(pm));
+                  String[] names = new String[list.size()];
+                  for(int i=0;i<names.length;i++) names[i]=list.get(i).loadLabel(pm).toString();
+                  if(names.length==0){ Toast.makeText(this,"Açılabilir uygulama bulunamadı.",Toast.LENGTH_SHORT).show();return; }
+                  new AlertDialog.Builder(this).setTitle("Uygulamalar").setItems(names,(d,i)->{
+                      ResolveInfo ri=list.get(i); String pkg=ri.activityInfo.packageName;
+                      new AlertDialog.Builder(this).setTitle(names[i]).setItems(new String[]{"Aç","Uygulama bilgisi / önbellek / kaldır"},(x,j)->{
+                          if(j==0) open(new Intent(Intent.ACTION_MAIN).setClassName(pkg,ri.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                          else open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+pkg)));
+                      }).show();
+                  }).setNegativeButton("Kapat",null).show();
+              }
+              @Override protected void onActivityResult(int request,int result,Intent data) {
+                  super.onActivityResult(request,result,data);
+                  if(request!=PICK_APK || result!=RESULT_OK || data==null || data.getData()==null) return;
+                  Uri uri=data.getData(); Toast.makeText(this,"APK inceleniyor...",Toast.LENGTH_SHORT).show();
+                  new Thread(()->{
+                      File tmp=null; String message;
+                      try {
+                          tmp=File.createTempFile("inspect-",".apk",getCacheDir());
+                          try(InputStream in=getContentResolver().openInputStream(uri);FileOutputStream out=new FileOutputStream(tmp)) {
+                              if(in==null) throw new java.io.IOException("Dosya açılamadı");
+                              byte[] buf=new byte[65536]; long total=0; int n;
+                              while((n=in.read(buf))!=-1){total+=n;if(total>MAX_APK)throw new java.io.IOException("256 MB inceleme sınırı");out.write(buf,0,n);}
+                          }
+                          PackageInfo info=getPackageManager().getPackageArchiveInfo(tmp.getPath(),0);
+                          if(info==null || info.applicationInfo==null) throw new java.io.IOException("Tek parça geçerli APK okunamadı");
+                          StringBuilder m=new StringBuilder(info.packageName).append("\nSürüm: ").append(info.versionName).append("\nTV API: ").append(Build.VERSION.SDK_INT);
+                          if(Build.VERSION.SDK_INT>=24){int min=info.applicationInfo.minSdkVersion;m.append("\nGereken API: ").append(min).append(min>Build.VERSION.SDK_INT?" — Android sürümü yetersiz":" — Android sürümü açısından uygun");}
+                          else m.append("\nBu Android sürümünde minimum API bilgisi okunamıyor.");
+                          HashSet<String> abis=new HashSet<>();
+                          try(ZipFile z=new ZipFile(tmp)){Enumeration<? extends ZipEntry> es=z.entries();while(es.hasMoreElements()){String name=es.nextElement().getName();if(name.startsWith("lib/")&&name.endsWith(".so")){String[] parts=name.split("/");if(parts.length>=3)abis.add(parts[1]);}}}
+                          if(!abis.isEmpty()){boolean match=false;for(String abi:Build.SUPPORTED_ABIS)if(abis.contains(abi))match=true;m.append("\nİşlemci mimarisi: ").append(match?"eşleşme var":"eşleşme bulunamadı");}
+                          m.append("\nBu ön kontroldür; imza, split APK, DRM, sertifika veya üretici kısıtları nedeniyle kurulum yine başarısız olabilir.");
+                          message=m.toString();
+                      }catch(Exception e){message="APK incelenemedi: "+e.getMessage();}finally{if(tmp!=null)tmp.delete();}
+                      final String text=message; runOnUiThread(()->{if(!isFinishing())new AlertDialog.Builder(this).setTitle("APK ön kontrolü").setMessage(text).setPositiveButton("Tamam",null).show();});
+                  }).start();
+              }
+          }
+          TVSOURCE
+          cat > launcher/lite/build.gradle <<'TVSOURCE'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.universaltv.lite'
+              compileSdk 34
+              defaultConfig { applicationId 'com.universaltv.lite'; minSdk 21; targetSdk 34; versionCode 1; versionName '3.0' }
+              buildTypes { release { signingConfig signingConfigs.debug } }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          TVSOURCE
+          cat > launcher/lite/src/main/AndroidManifest.xml <<'TVSOURCE'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+              <uses-feature android:name="android.software.leanback" android:required="false" />
+              <queries>
+                  <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+                  <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent>
+              </queries>
+              <application android:label="Universal TV Lite" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false">
+                  <activity android:name=".OptimizerActivity" android:exported="true" android:screenOrientation="landscape">
+                      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
+                      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+                      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          TVSOURCE
+          sed 's/^package com.gathin.tvhome;/package com.universaltv.lite;/' launcher/app/src/main/java/com/gathin/tvhome/OptimizerActivity.java > launcher/lite/src/main/java/com/universaltv/lite/OptimizerActivity.java
+      - name: Build modern APK
         working-directory: launcher
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
-
-      - name: Prepare APK
+          ./gradlew :app:assembleRelease --no-daemon
+      - name: Verify and prepare modern APK
         run: |
           mkdir -p output
-          cp launcher/app/build/outputs/apk/release/app-release.apk output/CleanYourTV.apk
-
-      - name: Verify APK
-        run: |
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify output/CleanYourTV.apk
-
-      - name: Upload APK
+          cp launcher/app/build/outputs/apk/release/app-release.apk output/CleanYourTV-V3.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify output/CleanYourTV-V3.apk
+      - name: Upload modern APK
         uses: actions/upload-artifact@v4
         with:
-          name: CleanYourTV-Android-TV-V2
-          path: output/CleanYourTV.apk
+          name: Universal-TV-V3-Android-8-plus
+          path: output/CleanYourTV-V3.apk
+      - name: Build Lite APK
+        working-directory: launcher
+        run: ./gradlew :lite:assembleRelease --no-daemon
+      - name: Verify and prepare Lite APK
+        run: |
+          cp launcher/lite/build/outputs/apk/release/lite-release.apk output/Universal-TV-Lite.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify output/Universal-TV-Lite.apk
+      - name: Upload Lite APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Universal-TV-Lite-Android-5-plus
+          path: output/Universal-TV-Lite.apk
