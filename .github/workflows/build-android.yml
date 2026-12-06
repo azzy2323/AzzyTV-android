@@ -1,4 +1,4 @@
-name: Build Azzy TV V2.4.5
+name: Build Azzy TV V2.5.0
 on:
   workflow_dispatch:
     inputs:
@@ -16,6 +16,13 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [standard, universal]
+    env:
+      AZZY_EDITION: ${{ matrix.edition }}
+      AZZY_APK: ${{ matrix.edition == 'universal' && 'Azzy-TV-V2.5.0-Universal.apk' || 'Azzy-TV-V2.5.0.apk' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -129,13 +136,16 @@ jobs:
           t=t.replace(marker,'AzzyIntro.destroyHome(this);\n        '+marker,1)
           p.write_text(t)
           g=Path('launcher/app/build.gradle');s=g.read_text();code=220000+int(os.environ['GITHUB_RUN_NUMBER']);s,n=re.subn(r'(?m)^([ \t]*)versionCode \d+[^\n]*$',lambda m:m[1]+'versionCode '+str(code),s,count=1);assert n==1
-          s,n=re.subn(r"(?m)^([ \t]*)versionName ['\"][^'\"]+['\"][^\n]*$",lambda m:m[1]+"versionName '2.4.5'",s,count=1);assert n==1;g.write_text(s)
-          with g.open('a') as out: out.write("\n\ndependencies { implementation 'org.videolan.android:libvlc-all:3.6.5' }\n")
+          s,n=re.subn(r"(?m)^([ \t]*)versionName ['\"][^'\"]+['\"][^\n]*$",lambda m:m[1]+"versionName '2.5.0'",s,count=1);assert n==1;g.write_text(s)
+          standard=os.environ['AZZY_EDITION']=='standard'
+          if standard:
+              with g.open('a') as out: out.write("\n\ndependencies { implementation 'org.videolan.android:libvlc-all:3.6.5' }\n")
           # Keep a single APK with both ARM ABIs, and extract native libraries on install.
           with g.open('a') as out:
               out.write("\nandroid {\n    defaultConfig { ndk { abiFilters.clear(); abiFilters.addAll(['armeabi-v7a', 'arm64-v8a']) } }\n    splits { abi { enable false } }\n    packagingOptions { jniLibs { useLegacyPackaging true } }\n}\n")
           rules=g.parent/'proguard-rules.pro'
-          with rules.open('a') as out: out.write('\n# LibVLC JNI bindings\n-keep class org.videolan.libvlc.** { *; }\n')
+          if standard:
+              with rules.open('a') as out: out.write('\n# LibVLC JNI bindings\n-keep class org.videolan.libvlc.** { *; }\n')
           PYCODE
           cat > launcher/app/src/main/java/com/gathin/tvhome/AzzyIntro.java <<'AZZYINTRO'
           package com.gathin.tvhome;
@@ -651,7 +661,7 @@ jobs:
                   URL u=new URL(address);
                   for(int i=0;i<6;i++){
                       if(!trusted(u))throw new IOException("Güvenilmeyen indirme adresi");
-                      HttpURLConnection c=(HttpURLConnection)u.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","AzzyTV-Updater/2.4.5");c.setRequestProperty("Accept",api?"application/vnd.github+json":"application/octet-stream");
+                      HttpURLConnection c=(HttpURLConnection)u.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","AzzyTV-Updater/2.5.0");c.setRequestProperty("Accept",api?"application/vnd.github+json":"application/octet-stream");
                       int code;
                       try{code=c.getResponseCode();}catch(IOException e){c.disconnect();throw e;}
                       if(code==200)return c;
@@ -738,6 +748,97 @@ jobs:
               @Override public int delete(Uri u,String s,String[] a){throw new UnsupportedOperationException();}
           }
           AZZYPROVIDER
+          if [ "$AZZY_EDITION" = universal ]; then
+          cat > launcher/app/src/main/java/com/gathin/tvhome/AzzyMediaActivity.java <<'AZZYNATIVE'
+          package com.gathin.tvhome;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.database.Cursor;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.StateListDrawable;
+          import android.media.AudioManager;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.OpenableColumns;
+          import android.view.Gravity;
+          import android.view.KeyEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.*;
+          import java.io.*;
+          import java.util.ArrayList;
+          import java.util.Locale;
+
+          public final class AzzyMediaActivity extends Activity {
+              private static final int VIDEO=41,AUDIO=42,PHOTO=43,SUB=44,ANY=45;
+              private final Handler handler=new Handler(Looper.getMainLooper());
+              private LinearLayout root, controls;
+              private VideoView surface;
+              private TextView clock;
+              private SeekBar seek;
+              private Button toggle;
+              private VideoView player;
+              private android.media.MediaPlayer nativePlayer;
+              private boolean prepared;
+              private Uri current;
+              private String kind="video";
+              private long resumeAt;
+              private boolean resumePending,dragging,pickingSubtitle,ended;
+              private boolean showingPhoto;
+              private AudioManager audio;
+              private boolean hasFocus;
+              private final AudioManager.OnAudioFocusChangeListener focusChange=change->{if(change<0){hasFocus=false;if(player!=null && player.isPlaying())player.pause();}};
+              private final Runnable ticker=new Runnable(){public void run(){if(player==null)return;if(prepared)try{long length=player.getDuration(),pos=Math.max(0,player.getCurrentPosition());clock.setText(time(pos)+" / "+time(length));if(!dragging){seek.setEnabled(length>0&&(player.canSeekForward()||player.canSeekBackward()));seek.setProgress(length>0?(int)Math.min(1000,1000.0*pos/length):0);}toggle.setText(player.isPlaying()?"Duraklat":"Oynat");}catch(RuntimeException ignored){}handler.postDelayed(this,500);}};
+              private SharedPreferences prefs(){return getSharedPreferences("azzy_media",MODE_PRIVATE);}
+              private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+              @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);audio=(AudioManager)getSystemService(AUDIO_SERVICE);menu();}
+              private GradientDrawable shape(int c){GradientDrawable g=new GradientDrawable();g.setColor(c);g.setCornerRadius(dp(12));return g;}
+              private Button button(String s,Runnable action){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(Color.WHITE);b.setTextSize(17);StateListDrawable d=new StateListDrawable();GradientDrawable f=shape(0xff631e2a);f.setStroke(dp(2),Color.WHITE);d.addState(new int[]{android.R.attr.state_focused},f);d.addState(new int[]{},shape(0xff242023));b.setBackground(d);b.setFocusable(true);b.setOnClickListener(v->action.run());return b;}
+              private void add(LinearLayout r,String name,Runnable action){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(62),1);p.setMargins(dp(5),dp(5),dp(5),dp(5));r.addView(button(name,action),p);}
+              private TextView text(String s,int size){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(Color.WHITE);t.setPadding(dp(8),dp(6),dp(8),dp(6));return t;}
+              private void base(){root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(24),dp(16),dp(24),dp(16));root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff460a13,0xff080808,0xff030303}));setContentView(root);}
+              private LinearLayout row(){LinearLayout r=new LinearLayout(this);root.addView(r,new LinearLayout.LayoutParams(-1,-2));return r;}
+              private void menu(){releasePlayer(true);current=null;showingPhoto=false;base();root.addView(text("Azzy TV / Medya Merkezi — Universal",28));root.addView(text("USB belleği takın. Android yerleşik oynatıcı kullanılıyor.",17));LinearLayout r=row();add(r,"Filmler",()->pick(VIDEO,"video/*"));add(r,"Müzikler",()->pick(AUDIO,"audio/*"));add(r,"Fotoğraflar",()->pick(PHOTO,"image/*"));LinearLayout r2=row();add(r2,"USB / Tüm dosyalar",()->pick(ANY,"*/*"));add(r2,"Son oynatılan",()->recent());add(r2,"Oynatıcı bilgisi",()->settings());LinearLayout r3=row();add(r3,"‹ Gelişmiş Menü",()->finish());r.getChildAt(0).requestFocus();}
+              private void settings(){new AlertDialog.Builder(this).setTitle("Universal oynatıcı").setMessage("Android'in yerleşik medya altyapısı kullanılır. MP4 ve MP3 önerilir. Diğer formatlar ve ses kanalları TV desteğine bağlıdır. Harici SRT/ASS altyazı ve yazılımsal çözme bu sürümde yoktur.").setPositiveButton("Kapat",null).show();}
+              private void pick(int request,String mime){try{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);if(request==SUB){pickingSubtitle=true;if(player!=null&&player.isPlaying())player.pause();}startActivityForResult(i,request);}catch(RuntimeException e){try{startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),request);if(request==SUB)pickingSubtitle=true;}catch(RuntimeException missing){pickingSubtitle=false;message("TV'de dosya seçicisi bulunamadı. Uyumlu dosya yöneticisi gerekebilir.");}}}
+              @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==SUB)pickingSubtitle=false;if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();if(req==SUB){loadSubtitle(uri);return;}String mime=getContentResolver().getType(uri);String n=name(uri).toLowerCase(Locale.ROOT);if(req==PHOTO||(req==ANY&&((mime!=null&&mime.startsWith("image/"))||n.matches(".*\\.(jpg|jpeg|png|webp|bmp|gif)")))){photo(uri);return;}if(req==ANY&& !((mime!=null&&(mime.startsWith("video/")||mime.startsWith("audio/")))||n.matches(".*\\.(mp4|mkv|avi|mov|webm|m4v|mpg|mpeg|ts|m2ts|3gp|mp3|wav|flac|ogg|m4a|aac|opus|wma)"))){message("Bu dosya desteklenen bir medya türü değil.");return;}boolean durable=false;try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);durable=true;}catch(RuntimeException ignored){}String type=(req==AUDIO||(mime!=null&&mime.startsWith("audio/"))||n.matches(".*\\.(mp3|wav|flac|ogg|m4a|aac|opus|wma)"))?"audio":"video";if(durable){String old=prefs().getString("recent",null);if(old!=null&&!old.equals(uri.toString()))try{getContentResolver().releasePersistableUriPermission(Uri.parse(old),Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(RuntimeException ignored){}prefs().edit().putString("recent",uri.toString()).putString("recent_kind",type).apply();}play(uri,type);}
+              private String name(Uri u){try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return c.getString(0);}catch(RuntimeException ignored){}return "Medya dosyası";}
+              private void recent(){String s=prefs().getString("recent",null);if(s==null){message("Henüz kayıtlı medya yok.");return;}play(Uri.parse(s),prefs().getString("recent_kind","video"));}
+              private void photo(Uri uri){releasePlayer(true);showingPhoto=true;base();root.addView(text(name(uri),20));ImageView im=new ImageView(this);im.setScaleType(ImageView.ScaleType.FIT_CENTER);root.addView(im,new LinearLayout.LayoutParams(-1,0,1));LinearLayout r=row();add(r,"‹ Medya Merkezi",()->menu());r.getChildAt(0).requestFocus();new Thread(()->{try{BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0)throw new IOException();o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1920)o.inSampleSize*=2;o.inJustDecodeBounds=false;Bitmap b;try(InputStream in=getContentResolver().openInputStream(uri)){b=BitmapFactory.decodeStream(in,null,o);}runOnUiThread(()->{if(isFinishing()||isDestroyed()||!im.isAttachedToWindow()){if(b!=null)b.recycle();return;}if(b==null)message("Fotoğraf açılamadı.");else im.setImageBitmap(b);});}catch(Exception e){runOnUiThread(()->{if(im.isAttachedToWindow())message("Fotoğraf açılamadı.");});}}).start();}
+              private void play(Uri uri,String type){
+                  releasePlayer(true);showingPhoto=false;current=uri;kind=type;ended=false;resumeAt=prefs().getLong("pos:"+uri,0);resumePending=resumeAt>0;base();root.addView(text(name(uri),20));
+                  FrameLayout frame=new FrameLayout(this);root.addView(frame,new LinearLayout.LayoutParams(-1,0,1));surface=new VideoView(this);frame.addView(surface,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));player=surface;final VideoView active=player;
+                  controls=new LinearLayout(this);controls.setOrientation(LinearLayout.VERTICAL);root.addView(controls);clock=text("00:00 / 00:00",15);controls.addView(clock);seek=new SeekBar(this);seek.setMax(1000);seek.setEnabled(false);controls.addView(seek);
+                  seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){dragging=true;}public void onStopTrackingTouch(SeekBar s){dragging=false;}public void onProgressChanged(SeekBar s,int p,boolean user){if(user&&player!=null&&prepared&&player.getDuration()>0)player.seekTo((int)(player.getDuration()*(long)p/1000));}});
+                  LinearLayout r=new LinearLayout(this);controls.addView(r);add(r,"−10 sn",()->jump(-10000));toggle=button("Oynat",()->toggle());LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(62),1);lp.setMargins(dp(5),dp(5),dp(5),dp(5));r.addView(toggle,lp);add(r,"+10 sn",()->jump(10000));add(r,"Tam ekran",()->full());LinearLayout r2=new LinearLayout(this);controls.addView(r2);add(r2,"Ses kanalı",()->tracks(false));add(r2,"‹ Geri",()->menu());toggle.requestFocus();
+                  try{active.setAudioFocusRequest(0);active.setOnPreparedListener(mp->{if(player!=active||isFinishing())return;nativePlayer=mp;prepared=true;if(resumePending){resumePending=false;active.seekTo((int)Math.min(Math.max(0,active.getDuration()-1000),resumeAt));}if(hasWindowFocus()&&requestAudio())active.start();});active.setOnCompletionListener(mp->{if(player!=active)return;ended=true;prefs().edit().remove("pos:"+uri).apply();menu();});active.setOnErrorListener((mp,what,extra)->{if(player==active){menu();message("Dosya açılamadı. Bu TV'nin desteklediği başka bir format deneyin.");}return true;});active.setVideoURI(uri);handler.post(ticker);}catch(RuntimeException e){menu();message("Medya açılamadı. USB bağlantısını kontrol edin.");}
+              }
+              private boolean requestAudio(){if(audio==null)return true;if(hasFocus)return true;hasFocus=audio.requestAudioFocus(focusChange,AudioManager.STREAM_MUSIC,AudioManager.AUDIOFOCUS_GAIN)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED;return hasFocus;}
+              private void toggle(){if(player==null||!prepared)return;if(player.isPlaying())player.pause();else if(requestAudio())player.start();}
+              private void jump(long offset){if(player!=null&&prepared&&(player.canSeekForward()||player.canSeekBackward())){long l=player.getDuration(),p=Math.max(0,player.getCurrentPosition()+offset);player.seekTo((int)Math.min(Integer.MAX_VALUE,l>0?Math.min(l,p):p));}}
+              private void full(){if(player==null)return;boolean hide=controls.getVisibility()==View.VISIBLE;controls.setVisibility(hide?View.GONE:View.VISIBLE);if(hide){root.getChildAt(0).setVisibility(View.GONE);root.setFocusableInTouchMode(true);root.requestFocus();root.setPadding(0,0,0,0);getWindow().getDecorView().setSystemUiVisibility(5894);}else{root.getChildAt(0).setVisibility(View.VISIBLE);root.setPadding(dp(24),dp(16),dp(24),dp(16));getWindow().getDecorView().setSystemUiVisibility(0);toggle.requestFocus();}}
+              private void tracks(boolean sub){if(nativePlayer==null||!prepared){message("Önce medya açın.");return;}try{android.media.MediaPlayer.TrackInfo[] all=nativePlayer.getTrackInfo();ArrayList<Integer> ids=new ArrayList<>();ArrayList<String> names=new ArrayList<>();for(int i=0;i<all.length;i++)if(all[i].getTrackType()==android.media.MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO){ids.add(i);names.add("Ses "+ids.size()+" — "+all[i].getLanguage());}if(ids.isEmpty()){message("Seçilebilir ses kanalı yok.");return;}final android.media.MediaPlayer active=nativePlayer;new AlertDialog.Builder(this).setTitle("Ses kanalı seç").setItems(names.toArray(new String[0]),(d,i)->{if(nativePlayer==active)try{active.selectTrack(ids.get(i));}catch(RuntimeException e){message("Bu ses kanalı desteklenmiyor.");}}).setNegativeButton("Kapat",null).show();}catch(RuntimeException e){message("Ses kanalları okunamadı.");}}
+              private void loadSubtitle(Uri uri){message("Harici altyazı için Standard sürümü kullanın.");}
+              private void save(){if(player==null||!prepared||current==null||ended)return;try{long p=player.getCurrentPosition(),l=player.getDuration();if(p>0)prefs().edit().putLong("pos:"+current,l>0&&l-p<3000?0:p).apply();}catch(RuntimeException ignored){}}
+              private void releasePlayer(boolean save){handler.removeCallbacks(ticker);if(save)save();VideoView old=player;player=null;nativePlayer=null;prepared=false;surface=null;if(old!=null){try{old.setOnPreparedListener(null);old.setOnCompletionListener(null);old.setOnErrorListener(null);old.stopPlayback();}catch(RuntimeException ignored){}}if(hasFocus&&audio!=null){audio.abandonAudioFocus(focusChange);hasFocus=false;}getWindow().getDecorView().setSystemUiVisibility(0);}
+              @Override protected void onPause(){super.onPause();save();if(player!=null&&player.isPlaying())player.pause();if(hasFocus&&audio!=null){audio.abandonAudioFocus(focusChange);hasFocus=false;}}
+              @Override protected void onStop(){super.onStop();if(!pickingSubtitle&&player!=null)menu();}
+              @Override protected void onDestroy(){releasePlayer(true);super.onDestroy();}
+              @Override public void onBackPressed(){if(player!=null&&controls.getVisibility()==View.GONE){full();return;}if(player!=null||current!=null||showingPhoto){menu();return;}super.onBackPressed();}
+              @Override public boolean dispatchKeyEvent(KeyEvent e){if(player!=null&&e.getAction()==KeyEvent.ACTION_DOWN){switch(e.getKeyCode()){case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:toggle();return true;case KeyEvent.KEYCODE_MEDIA_PLAY:if(!player.isPlaying()&&requestAudio())player.start();return true;case KeyEvent.KEYCODE_MEDIA_PAUSE:player.pause();return true;case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:jump(10000);return true;case KeyEvent.KEYCODE_MEDIA_REWIND:jump(-10000);return true;case KeyEvent.KEYCODE_MEDIA_STOP:menu();return true;case KeyEvent.KEYCODE_DPAD_CENTER:case KeyEvent.KEYCODE_ENTER:if(controls.getVisibility()==View.GONE){full();return true;}break;case KeyEvent.KEYCODE_DPAD_LEFT:case KeyEvent.KEYCODE_DPAD_RIGHT:if(controls.getVisibility()==View.GONE){jump(e.getKeyCode()==KeyEvent.KEYCODE_DPAD_LEFT?-10000:10000);return true;}break;}}return super.dispatchKeyEvent(e);}
+              private String time(long ms){if(ms<0)ms=0;long s=ms/1000;return String.format(Locale.US,"%02d:%02d:%02d",s/3600,(s/60)%60,s%60);}
+              private void message(String s){if(!isFinishing()&&!isDestroyed())Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+          }
+          AZZYNATIVE
+          else
           cat > launcher/app/src/main/java/com/gathin/tvhome/AzzyMediaActivity.java <<'AZZYMEDIA'
           package com.gathin.tvhome;
 
@@ -827,8 +928,22 @@ jobs:
               private void message(String s){if(!isFinishing()&&!isDestroyed())Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
           }
           AZZYMEDIA
+          fi
+          if [ "$AZZY_EDITION" = universal ]; then
+            python3 - <<'UPDATEREDITION'
+          from pathlib import Path
+          p=Path('launcher/app/src/main/java/com/gathin/tvhome/AzzyUpdaterActivity.java')
+          s=p.read_text()
+          old=next(line for line in s.splitlines() if 'Pattern APK=Pattern.compile' in line)
+          new=old.replace('\\\\.apk', '-Universal\\\\.apk')
+          assert old!=new
+          s=s.replace(old,new).replace('Azzy TV / Güncelleme Merkezi','Azzy TV / Güncelleme Merkezi — Universal')
+          p.write_text(s)
+          UPDATEREDITION
+          fi
           mkdir -p launcher/app/src/main/assets/azzy-licenses
           cp LICENSE launcher/app/src/main/assets/azzy-licenses/CleanYourTV-LICENSE.txt
+          if [ "$AZZY_EDITION" = standard ]; then
           cat > launcher/app/src/main/assets/azzy-licenses/LibVLC-NOTICE.txt <<'AZZYLICENSE'
           LibVLC Android 3.6.5 — VideoLAN and contributors.
           LGPL 2.1: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
@@ -837,6 +952,7 @@ jobs:
           This notice is not a complete third-party license compliance bundle.
           Before public distribution, include all applicable license texts and corresponding source/relinking materials as required by the licenses of the distributed binaries.
           AZZYLICENSE
+          fi
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@017a9effdb900e5b5b2fddfb590a105619dca3c3 # v4.4.2
       - name: Build APK
@@ -876,38 +992,45 @@ jobs:
           apk=launcher/app/build/outputs/apk/release/app-release.apk
           if [ ! -f "$apk" ]; then apk=launcher/app/build/outputs/apk/release/app-release-unsigned.apk; fi
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -p -f 4 "$apk" "$RUNNER_TEMP/azzy-aligned.apk"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias azzy --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks-pass env:AZZY_KEYSTORE_PASSWORD --key-pass env:AZZY_KEYSTORE_PASSWORD --out output/Azzy-TV-V2.4.5.apk "$RUNNER_TEMP/azzy-aligned.apk"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs output/Azzy-TV-V2.4.5.apk
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --min-sdk-version 33 --max-sdk-version 33 output/Azzy-TV-V2.4.5.apk
-          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c -p 4 output/Azzy-TV-V2.4.5.apk
-          unzip -tq output/Azzy-TV-V2.4.5.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias azzy --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks-pass env:AZZY_KEYSTORE_PASSWORD --key-pass env:AZZY_KEYSTORE_PASSWORD --out output/$AZZY_APK "$RUNNER_TEMP/azzy-aligned.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs output/$AZZY_APK
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --min-sdk-version 33 --max-sdk-version 33 output/$AZZY_APK
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --min-sdk-version 30 --max-sdk-version 30 "output/$AZZY_APK"
+          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c -p 4 output/$AZZY_APK
+          unzip -tq output/$AZZY_APK
           python3 - <<'VERIFYINTRO'
           from pathlib import Path
-          import zipfile, hashlib
+          import zipfile, hashlib, os
           root=Path('launcher/app/src/main/res/raw')
-          with zipfile.ZipFile('output/Azzy-TV-V2.4.5.apk') as apk:
+          with zipfile.ZipFile(Path('output')/os.environ['AZZY_APK']) as apk:
               for name in ('azzy_intro.mp4','azzy_intro_compat.mp4'):
                   data=(root/name).read_bytes()
                   digest=hashlib.sha256(data).digest()
                   assert any(hashlib.sha256(apk.read(e)).digest()==digest for e in apk.infolist() if e.file_size==len(data)), 'Missing or changed intro: '+name
                   print('Verified intro:',name)
           VERIFYINTRO
-          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging output/Azzy-TV-V2.4.5.apk > "$RUNNER_TEMP/azzy-badging.txt"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging output/$AZZY_APK > "$RUNNER_TEMP/azzy-badging.txt"
           grep -E "^launchable-activity: name='com\.gathin\.tvhome\.MainActivity'" "$RUNNER_TEMP/azzy-badging.txt"
-          unzip -l output/Azzy-TV-V2.4.5.apk > "$RUNNER_TEMP/azzy-entries.txt"
-          for abi in armeabi-v7a arm64-v8a; do
-            grep -F "lib/$abi/libvlc.so" "$RUNNER_TEMP/azzy-entries.txt"
-          done
+          unzip -l output/$AZZY_APK > "$RUNNER_TEMP/azzy-entries.txt"
+          if [ "$AZZY_EDITION" = standard ]; then
+            for abi in armeabi-v7a arm64-v8a; do
+              grep -F "lib/$abi/libvlc.so" "$RUNNER_TEMP/azzy-entries.txt"
+            done
+          else
+            if grep -E 'lib/[^/]+/[^ ]+\.so$' "$RUNNER_TEMP/azzy-entries.txt"; then
+              echo '::error::Universal APK contains native libraries; architecture-independent build expected.'; exit 1
+            fi
+          fi
           grep -Fx "sdkVersion:'26'" "$RUNNER_TEMP/azzy-badging.txt"
           cp "$RUNNER_TEMP/azzy-badging.txt" output/APK-compatibility.txt
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs output/Azzy-TV-V2.4.5.apk >> output/APK-compatibility.txt
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs output/$AZZY_APK >> output/APK-compatibility.txt
           cp launcher/app/src/main/assets/azzy-licenses/* output/
           git rev-parse HEAD > output/source-commit.txt
-          rm -f output/Azzy-TV-V2.4.5.apk.idsig
-          sha256sum output/Azzy-TV-V2.4.5.apk > output/SHA256.txt
+          rm -f "output/$AZZY_APK.idsig"
+          sha256sum output/$AZZY_APK > output/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Azzy-TV-V2.4.5
+          name: Azzy-TV-V2.5.0-${{ matrix.edition }}
           path: output/
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
@@ -918,11 +1041,21 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: Azzy-TV-V2.4.5
-          path: output
-      - name: Publish release
+          pattern: Azzy-TV-V2.5.0-*
+          path: editions
+      - name: Publish both editions
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          std=editions/Azzy-TV-V2.5.0-standard
+          uni=editions/Azzy-TV-V2.5.0-universal
+          cmp "$std/source-commit.txt" "$uni/source-commit.txt"
+          mkdir -p output
+          cp "$std/Azzy-TV-V2.5.0.apk" "$uni/Azzy-TV-V2.5.0-Universal.apk" output/
+          cp "$std/APK-compatibility.txt" output/Standard-compatibility.txt
+          cp "$uni/APK-compatibility.txt" output/Universal-compatibility.txt
+          cp "$std/source-commit.txt" "$std/CleanYourTV-LICENSE.txt" "$std/LibVLC-NOTICE.txt" output/
+          (cd output && sha256sum *.apk > SHA256.txt)
           tag="v22-$((220000 + GITHUB_RUN_NUMBER))"
-          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Azzy TV V2.4.5 - $GITHUB_RUN_NUMBER" --notes "Android 8+. Tek APK ARM32/ARM64, Android 13 imza dogrulamasi. Dahili APK guncelleme, SHA-256 ve imza kontrolu, Medya Merkezi (LibVLC), Full HD intro ve 720p uyumluluk alternatifi, intro sadece TV acilisi/uyanma ve uygulama listesinden acilis; ayarlar veya diger ekranlardan geri donuste intro yok, sabit imza. Kurulum onay gerektirir; firmware degistirmez."
+          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Azzy TV V2.5.0 - $GITHUB_RUN_NUMBER" --notes "Android 8+. Standard: LibVLC, ARM32/ARM64. Universal: Android yerlesik medya oynaticisi, native kutuphane yok; format destegi cihaza bagli. Iki surumde de ayni paket adi, sabit imza, mevcut intro ve dahili guncelleme. Universal ilk kurulum icin manuel APK secilmelidir. Android disi TV sistemleri desteklenmez."
