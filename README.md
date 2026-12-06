@@ -1,14 +1,10 @@
 # AZZY TV
 
+![AZZY TV](azzy-logo.jpg)
+
 ### Yeni Nesil Android TV Deneyimi
 
 **Sade • Modern • Hızlı • Kişiselleştirilebilir**
-
-
-
-
-\
-
 
 [APK İndir](https://github.com/azzy2323/AzzyTV-android/releases) • [Derlemeler](https://github.com/azzy2323/AzzyTV-android/actions) • [Sorun Bildir](https://github.com/azzy2323/AzzyTV-android/issues)
 
@@ -21,6 +17,26 @@ Azzy TV, Android TV ve Google TV cihazları için geliştirilen modern, hafif ve
 Eski ve düşük donanımlı televizyonlar dahil olmak üzere Android TV cihazlarının kullanım deneyimini iyileştirmeyi hedefler.
 
 Apple TV tarzı minimalist arayüzü, özel açılış animasyonu ve gelişmiş sistem yönetimi araçlarıyla televizyonunuzun kontrolünü elinize alın.
+
+## 🖼️ Arayüz Ön İzlemeleri
+
+### Ana Ekran
+
+![Azzy TV ana ekran tasarımı](azzy-ana-ekran.jpg)
+
+### Gelişmiş Menü
+
+![Azzy TV gelişmiş menü tasarımı](azzy-gelismis-menu.jpg)
+
+*Bu iki görsel onaylanan arayüz taslaklarıdır; gerçek cihaz ekran görüntüsü değildir. Uygulamadaki görünüm farklılık gösterebilir.*
+
+### Açılış Animasyonu
+
+![Azzy TV açılış animasyonu](azzy-acilis.gif)
+
+*Bu GIF, Full HD açılış videosunun sessiz web ön izlemesidir.*
+
+---
 
 ## 🎨 Modern Arayüz
 
@@ -78,21 +94,21 @@ Apple TV tarzı minimalist arayüzü, özel açılış animasyonu ve gelişmiş 
 
 Android 8.0 ve üzeri işletim sistemine sahip cihazlar hedeflenmektedir.
 
-| Marka              | Hedeflenen Uyumluluk |
-| ------------------ | -------------------- |
-| Sunny Android TV   | Desteklenen modeller |
-| Philips Android TV | Uyumlu modeller      |
-| Sony Android TV    | Uyumlu modeller      |
-| TCL Android TV     | Uyumlu modeller      |
-| Xiaomi TV / TV Box | Uyumlu modeller      |
-| Vestel Android TV  | Uyumlu modeller      |
-| Onvo Android TV    | Uyumlu modeller      |
-| Arçelik Android TV | Uyumlu modeller      |
-| Beko Android TV    | Uyumlu modeller      |
-| Google TV          | Uyumlu modeller      |
-| Android TV Box     | Uyumlu modeller      |
-| Samsung Tizen      | Desteklenmiyor       |
-| LG webOS           | Desteklenmiyor       |
+| Marka | Hedeflenen Uyumluluk |
+| --- | --- |
+| Sunny Android TV | Desteklenen modeller |
+| Philips Android TV | Uyumlu modeller |
+| Sony Android TV | Uyumlu modeller |
+| TCL Android TV | Uyumlu modeller |
+| Xiaomi TV / TV Box | Uyumlu modeller |
+| Vestel Android TV | Uyumlu modeller |
+| Onvo Android TV | Uyumlu modeller |
+| Arçelik Android TV | Uyumlu modeller |
+| Beko Android TV | Uyumlu modeller |
+| Google TV | Uyumlu modeller |
+| Android TV Box | Uyumlu modeller |
+| Samsung Tizen | Desteklenmiyor |
+| LG webOS | Desteklenmiyor |
 
 Uyumluluk cihazın donanımına ve üreticinin yazılım kısıtlamalarına bağlıdır.
 
@@ -170,6 +186,14 @@ Performans iyileştirmeleri cihazın donanımına ve yazılımına bağlıdır. 
 Hataları, önerilerinizi ve uyumluluk sorunlarını GitHub üzerinden bildirebilirsiniz.
 
 [GitHub Issues](https://github.com/azzy2323/AzzyTV-android/issues)
+
+## 📄 Kaynak ve Lisans
+
+Azzy TV, [Gathin23/CleanYourTV](https://github.com/Gathin23/cleanyourtv) projesini temel alan bağımsız bir uyarlamadır.
+
+Orijinal projenin lisansı ve telif bildirimleri geçerlidir.
+
+[Orijinal proje lisansı](https://github.com/Gathin23/cleanyourtv/blob/main/LICENSE)
 
 ---
 
