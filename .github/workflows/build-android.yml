@@ -1,4 +1,4 @@
-name: Build Azzy TV V2.3.0
+name: Build Azzy TV V2.3.1
 on:
   workflow_dispatch:
     inputs:
@@ -57,6 +57,26 @@ jobs:
           for perm in ('android.permission.INTERNET','android.permission.REQUEST_INSTALL_PACKAGES','android.permission.WRITE_SECURE_SETTINGS'):
               if perm not in s:s=s.replace('<application',f'<uses-permission android:name="{perm}" />\n    <application',1)
           s=s.replace('</application>','<activity android:name=".OptimizerActivity" android:exported="false" android:screenOrientation="landscape" />\n    </application>',1);m.write_text(s)
+          # Make the installed app discoverable without altering its HOME role.
+          import xml.etree.ElementTree as ET
+          ns='{http://schemas.android.com/apk/res/android}'
+          manifest=m.read_text()
+          main_pattern=r'<activity(?=\s)[^>]*\bandroid:name="(?:\.MainActivity|com\.gathin\.tvhome\.MainActivity)"[^>]*>.*?</activity>'
+          def add_launch_filters(match):
+              block=match.group(0)
+              activity=ET.fromstring('<root xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">'+block+'</root>')[0]
+              for category in ('android.intent.category.LAUNCHER','android.intent.category.LEANBACK_LAUNCHER'):
+                  present=any(any(a.get(ns+'name')=='android.intent.action.MAIN' for a in f.findall('action')) and any(c.get(ns+'name')==category for c in f.findall('category')) for f in activity.findall('intent-filter'))
+                  if not present:
+                      block=block.replace('</activity>', '<intent-filter>\n                <action android:name="android.intent.action.MAIN" />\n                <category android:name="'+category+'" />\n            </intent-filter>\n        </activity>',1)
+              return block
+          manifest,n=re.subn(main_pattern,add_launch_filters,manifest,count=1,flags=re.S)
+          assert n==1, 'MainActivity not found in manifest'
+          main=next(a for a in ET.fromstring(manifest).findall('./application/activity') if a.get(ns+'name') in ('.MainActivity','com.gathin.tvhome.MainActivity'))
+          assert main.get(ns+'exported')=='true', 'MainActivity must be exported'
+          for category in ('android.intent.category.HOME','android.intent.category.LAUNCHER','android.intent.category.LEANBACK_LAUNCHER'):
+              assert any(any(a.get(ns+'name')=='android.intent.action.MAIN' for a in f.findall('action')) and any(c.get(ns+'name')==category for c in f.findall('category')) for f in main.findall('intent-filter')), 'Missing '+category
+          m.write_text(manifest)
           for values in (root/'res').glob('values*/strings.xml'):
               t=values.read_text(); t=re.sub(r'(<string name="app_name"[^>]*>).*?(</string>)',r'\g<1>Azzy TV\g<2>',t,flags=re.S); values.write_text(t)
           # Preserve original dock, clock, inputs, Wi-Fi and wallpaper.
@@ -87,7 +107,7 @@ jobs:
           marker='super.onPause();';assert t.count(marker)==1
           t=t.replace(marker,marker+'\n        AzzyIntro.stop(this);',1);p.write_text(t)
           g=Path('launcher/app/build.gradle');s=g.read_text();code=220000+int(os.environ['GITHUB_RUN_NUMBER']);s,n=re.subn(r'(?m)^([ \t]*)versionCode \d+[^\n]*$',lambda m:m[1]+'versionCode '+str(code),s,count=1);assert n==1
-          s,n=re.subn(r"(?m)^([ \t]*)versionName ['\"][^'\"]+['\"][^\n]*$",lambda m:m[1]+"versionName '2.3.0'",s,count=1);assert n==1;g.write_text(s)
+          s,n=re.subn(r"(?m)^([ \t]*)versionName ['\"][^'\"]+['\"][^\n]*$",lambda m:m[1]+"versionName '2.3.1'",s,count=1);assert n==1;g.write_text(s)
           PYCODE
           cat > launcher/app/src/main/java/com/gathin/tvhome/AzzyIntro.java <<'AZZYINTRO'
           package com.gathin.tvhome;
@@ -426,7 +446,7 @@ jobs:
                       String result; boolean newer=false;
                       java.net.HttpURLConnection c=null;
                       try{
-                          c=(java.net.HttpURLConnection)new java.net.URL("https://api.github.com/repos/azzy2323/CleanYourTV-Android/releases/latest").openConnection();
+                          c=(java.net.HttpURLConnection)new java.net.URL("https://api.github.com/repos/azzy2323/AzzyTV-android/releases/latest").openConnection();
                           c.setConnectTimeout(7000);c.setReadTimeout(7000);c.setRequestProperty("Accept","application/vnd.github+json");
                           StringBuilder b=new StringBuilder();try(java.io.BufferedReader r=new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream(),"UTF-8"))){String s;while((s=r.readLine())!=null){b.append(s);if(b.length()>262144)throw new java.io.IOException("Yanıt çok büyük");}}
                           String tag=new org.json.JSONObject(b.toString()).getString("tag_name");
@@ -434,7 +454,7 @@ jobs:
                           int local=getPackageManager().getPackageInfo(getPackageName(),0).versionCode;
                           newer=remote>local; result=newer?"Yeni sürüm var: "+tag:"Yayınlanan güncel sürümdesiniz.";
                       }catch(Exception e){result="Güncelleme kontrol edilemedi. GitHub yayınlarını açabilirsiniz.";}finally{if(c!=null)c.disconnect();}
-                      final String message=result;runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())new AlertDialog.Builder(this).setTitle("Güncelleme").setMessage(message).setPositiveButton("Yayınları aç",(d,w)->web("https://github.com/azzy2323/CleanYourTV-Android/releases")).setNegativeButton("Kapat",null).show();});
+                      final String message=result;runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())new AlertDialog.Builder(this).setTitle("Güncelleme").setMessage(message).setPositiveButton("Yayınları aç",(d,w)->web("https://github.com/azzy2323/AzzyTV-android/releases")).setNegativeButton("Kapat",null).show();});
                   }).start();
               }
           }
@@ -460,13 +480,15 @@ jobs:
           apk=launcher/app/build/outputs/apk/release/app-release.apk
           if [ ! -f "$apk" ]; then apk=launcher/app/build/outputs/apk/release/app-release-unsigned.apk; fi
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -f 4 "$apk" "$RUNNER_TEMP/azzy-aligned.apk"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias azzy --ks-pass env:AZZY_KEYSTORE_PASSWORD --key-pass env:AZZY_KEYSTORE_PASSWORD --out output/Azzy-TV-V2.3.0.apk "$RUNNER_TEMP/azzy-aligned.apk"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs output/Azzy-TV-V2.3.0.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias azzy --ks-pass env:AZZY_KEYSTORE_PASSWORD --key-pass env:AZZY_KEYSTORE_PASSWORD --out output/Azzy-TV-V2.3.1.apk "$RUNNER_TEMP/azzy-aligned.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs output/Azzy-TV-V2.3.1.apk
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging output/Azzy-TV-V2.3.1.apk > "$RUNNER_TEMP/azzy-badging.txt"
+          grep -E "^launchable-activity: name='com\.gathin\.tvhome\.MainActivity'" "$RUNNER_TEMP/azzy-badging.txt"
           git rev-parse HEAD > output/source-commit.txt
-          sha256sum output/Azzy-TV-V2.3.0.apk > output/SHA256.txt
+          sha256sum output/Azzy-TV-V2.3.1.apk > output/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Azzy-TV-V2.3.0
+          name: Azzy-TV-V2.3.1
           path: output/
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
@@ -477,11 +499,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: Azzy-TV-V2.3.0
+          name: Azzy-TV-V2.3.1
           path: output
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v22-$((220000 + GITHUB_RUN_NUMBER))"
-          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Azzy TV V2.3.0 - $GITHUB_RUN_NUMBER" --notes "USB APK. Android 8+. Temiz Full HD intro, otomatik performans ve sabit imza. Kurulum onay gerektirir; firmware degistirmez."
+          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Azzy TV V2.3.1 - $GITHUB_RUN_NUMBER" --notes "USB APK. Android 8+. Temiz Full HD intro, otomatik performans ve sabit imza. Kurulum onay gerektirir; firmware degistirmez."
