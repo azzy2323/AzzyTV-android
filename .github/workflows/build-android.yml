@@ -1,4 +1,4 @@
-name: Build Azzy TV V2.2
+name: Build Azzy TV V2.3.0
 on:
   workflow_dispatch:
     inputs:
@@ -30,15 +30,15 @@ jobs:
       - name: Copy approved startup video
         run: |
           mkdir -p launcher/app/src/main/res/raw
-          cp azzy-assets/Azzy-TV-Acilis-Harfler.mp4 launcher/app/src/main/res/raw/azzy_intro.mp4
-          echo "aba6d81a46edbca008975e1393eaf666c458e36bcd19f087a0d504780c3be67d  launcher/app/src/main/res/raw/azzy_intro.mp4" | sha256sum -c -
+          cp azzy-assets/Azzy-TV-Acilis-Temiz-FullHD.mp4 launcher/app/src/main/res/raw/azzy_intro.mp4
+          echo "09bf5d7d3fd6965cc15d294a7f0c970c8adca7d8565d9e2feafc435a45449f38  launcher/app/src/main/res/raw/azzy_intro.mp4" | sha256sum -c -
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v4
       - run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
-      - name: V2.1 kaynaklarini hazirla
+      - name: Azzy TV kaynaklarini hazirla
         run: |
           python3 - <<'PYCODE'
           from pathlib import Path
@@ -54,7 +54,7 @@ jobs:
           if 'com.android.chrome</item>' not in s:s=s.replace(marker,marker+'\n        <item>com.android.chrome</item>',1)
           config.write_text(s)
           m=root/'AndroidManifest.xml';s=m.read_text()
-          for perm in ('android.permission.INTERNET','android.permission.REQUEST_INSTALL_PACKAGES'):
+          for perm in ('android.permission.INTERNET','android.permission.REQUEST_INSTALL_PACKAGES','android.permission.WRITE_SECURE_SETTINGS'):
               if perm not in s:s=s.replace('<application',f'<uses-permission android:name="{perm}" />\n    <application',1)
           s=s.replace('</application>','<activity android:name=".OptimizerActivity" android:exported="false" android:screenOrientation="landscape" />\n    </application>',1);m.write_text(s)
           for values in (root/'res').glob('values*/strings.xml'):
@@ -78,12 +78,16 @@ jobs:
                   findViewById(R.id.btnAzzyTools).setOnClickListener(v -> startActivity(new Intent(this, OptimizerActivity.class)));
           ''',1)
           marker='setContentView(R.layout.activity_main);';assert t.count(marker)==1
+          t=t.replace(marker,'AzzyPerformance.apply(this);\n        '+marker,1)
           # The video is deferred until the first layout and does not replace the HOME activity.
           t=t.replace(marker,marker+'\n        getWindow().getDecorView().post(() -> AzzyIntro.playOnce(this));',1)
+          resume='super.onResume();'
+          assert t.count(resume)==1, 'Resume hook changed'
+          t=t.replace(resume,'AzzyPerformance.apply(this);\n        '+resume,1)
           marker='super.onPause();';assert t.count(marker)==1
           t=t.replace(marker,marker+'\n        AzzyIntro.stop(this);',1);p.write_text(t)
           g=Path('launcher/app/build.gradle');s=g.read_text();code=220000+int(os.environ['GITHUB_RUN_NUMBER']);s,n=re.subn(r'(?m)^([ \t]*)versionCode \d+[^\n]*$',lambda m:m[1]+'versionCode '+str(code),s,count=1);assert n==1
-          s,n=re.subn(r"(?m)^([ \t]*)versionName ['\"][^'\"]+['\"][^\n]*$",lambda m:m[1]+"versionName '2.2."+os.environ['GITHUB_RUN_NUMBER']+"'",s,count=1);assert n==1;g.write_text(s)
+          s,n=re.subn(r"(?m)^([ \t]*)versionName ['\"][^'\"]+['\"][^\n]*$",lambda m:m[1]+"versionName '2.3.0'",s,count=1);assert n==1;g.write_text(s)
           PYCODE
           cat > launcher/app/src/main/java/com/gathin/tvhome/AzzyIntro.java <<'AZZYINTRO'
           package com.gathin.tvhome;
@@ -137,6 +141,29 @@ jobs:
               private static void close(){handler.removeCallbacks(timeout);Dialog d=dialog;dialog=null;owner=null;if(d!=null)try{d.dismiss();}catch(RuntimeException ignored){}}
           }
           AZZYINTRO
+          cat > launcher/app/src/main/java/com/gathin/tvhome/AzzyPerformance.java <<'AZZYPERF'
+          package com.gathin.tvhome;
+          import android.app.ActivityManager;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          final class AzzyPerformance {
+              static void apply(Context c) {
+                  SharedPreferences mode=c.getSharedPreferences("azzy_performance",0);
+                  int selected=mode.getInt("mode",0);
+                  ActivityManager am=(ActivityManager)c.getSystemService(Context.ACTIVITY_SERVICE);
+                  if(am==null)return;
+                  ActivityManager.MemoryInfo mi=new ActivityManager.MemoryInfo();am.getMemoryInfo(mi);
+                  boolean light=selected==1 || (selected==0 && (am.isLowRamDevice() || mi.totalMem<2L*1024*1024*1024 || mi.lowMemory));
+                  SharedPreferences p=c.getSharedPreferences(Config.SETTINGS_NAME,0);
+                  if(mode.contains("applied") && mode.getBoolean("applied",false)==light)return;
+                  SharedPreferences.Editor e=p.edit();
+                  if(light)e.putBoolean("animations",false).putBoolean("advanced_effects",false);
+                  else e.remove("animations").remove("advanced_effects");
+                  e.putLong(Config.SETTINGS_REVISION_KEY,p.getLong(Config.SETTINGS_REVISION_KEY,0)+1).apply();
+                  mode.edit().putBoolean("applied",light).apply();
+              }
+          }
+          AZZYPERF
           cat > launcher/app/src/main/java/com/gathin/tvhome/OptimizerActivity.java <<'TVSOURCE'
           package com.gathin.tvhome;
 
@@ -218,7 +245,7 @@ jobs:
                           case "Performans":
                               report=label("",17);refresh();button("Akıllı performans modu",v->performance());button("Depolama ayarları",v->open(new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)));break;
                           case "ADB":
-                              label("İşlemler için ADB yetkisi gerekir. Sistem paketleri otomatik silinmez.",17);button("Sistem animasyonları / geri yükle",v->adbAnimations());button("Geliştirici seçenekleri",v->open(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)));button("Sistem uygulamalarını yönet",v->open(new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)));break;
+                              label("İşlemler için ADB yetkisi gerekir. Sistem paketleri otomatik silinmez.",17);button("Azzy TV önbelleğini temizle",v->cleanOwnCache());button("ADB sistem önbelleği temizliği",v->adbCacheHelp());button("Sistem animasyonları / geri yükle",v->adbAnimations());button("Geliştirici seçenekleri",v->open(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)));button("Sistem uygulamalarını yönet",v->open(new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)));break;
                           case "Mağaza":
                               label("Ücretsiz uygulama kaynakları",17);button("F-Droid / Aptoide TV",v->stores());break;
                           case "USB Yönetimi":
@@ -332,19 +359,28 @@ jobs:
                   open(new Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
               }
               private void performance() {
-                  ActivityManager am=(ActivityManager)getSystemService(ACTIVITY_SERVICE);
-                  ActivityManager.MemoryInfo mi=new ActivityManager.MemoryInfo(); am.getMemoryInfo(mi);
-                  boolean low=am.isLowRamDevice() || mi.totalMem<2L*1024*1024*1024 || mi.lowMemory;
-                  new AlertDialog.Builder(this).setTitle("Akıllı performans modu")
-                    .setMessage((low?"Hafif mod öneriliyor.":"Normal mod uygun; isterseniz hafif modu seçin.")+"\nYalnızca başlatıcı efektleri değişir. Android sürümü ve diğer uygulamalar değişmez.")
-                    .setItems(new String[]{"Hafif mod: efektleri kapat","Normal moda dön"},(d,w)->{
-                      android.content.SharedPreferences p=getSharedPreferences(Config.SETTINGS_NAME,MODE_PRIVATE);
-                      android.content.SharedPreferences.Editor e=p.edit();
-                      if(w==0)e.putBoolean("animations",false).putBoolean("advanced_effects",false);
-                      else e.remove("animations").remove("advanced_effects");
-                      e.putLong(Config.SETTINGS_REVISION_KEY,p.getLong(Config.SETTINGS_REVISION_KEY,0)+1).apply();
+                  android.content.SharedPreferences p=getSharedPreferences("azzy_performance",0);
+                  new AlertDialog.Builder(this).setTitle("Performans modu")
+                    .setSingleChoiceItems(new String[]{"Otomatik (RAM durumuna göre)","Hafif (efektler kapalı)","Normal (varsayılan efektler)"},p.getInt("mode",0),(d,w)->{
+                      p.edit().putInt("mode",w).remove("applied").apply();
+                      AzzyPerformance.apply(this);d.dismiss();
                       Toast.makeText(this,"Kaydedildi. Ana ekrana dönün.",Toast.LENGTH_LONG).show();
-                    }).setNegativeButton("Vazgeç",null).show();
+                    }).setNegativeButton("Kapat",null).show();
+              }
+              private void cleanOwnCache(){
+                  new AlertDialog.Builder(this).setTitle("Azzy TV önbelleği").setMessage("Sadece Azzy TV geçici dosyaları silinir. Ayarlar ve uygulama verileri korunur.")
+                    .setPositiveButton("Temizle",(d,w)->new Thread(()->{
+                      long bytes=clearCache(getCacheDir());runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()){Toast.makeText(this,"Silinen: "+mb(bytes),Toast.LENGTH_LONG).show();if(report!=null)refresh();}});
+                    }).start()).setNegativeButton("Vazgeç",null).show();
+              }
+              private long clearCache(File dir){
+                  long total=0;File[] files=dir.listFiles();if(files==null)return 0;
+                  for(File f:files){try{if(!f.getCanonicalFile().equals(f.getAbsoluteFile()))continue;if(f.isDirectory()){total+=clearCache(f);f.delete();}else{long n=f.length();if(f.delete())total+=n;}}catch(java.io.IOException ignored){}}
+                  return total;
+              }
+              private void adbCacheHelp(){
+                  new AlertDialog.Builder(this).setTitle("ADB sistem önbelleği").setMessage("Yetkili bir bilgisayardan ADB bağlantısı kurun.\n\nadb shell pm trim-caches 2147483648\n\nAndroid, 2 GB boş alan hedefi için gerektiğinde önbellekleri temizler. Uygulama verileri silinmez. Üretici desteği değişebilir. Bu komut TV uygulamasından otomatik çalıştırılmaz.")
+                    .setPositiveButton("Kapat",null).show();
               }
               private void stores() {
                   new AlertDialog.Builder(this).setTitle("Ücretsiz uygulama kaynakları")
@@ -358,7 +394,16 @@ jobs:
                   new AlertDialog.Builder(this).setTitle("TV sistem yazılımı")
                     .setMessage(Build.MANUFACTURER+" "+Build.MODEL+"\nAndroid: "+Build.VERSION.RELEASE+"\nYapı: "+Build.DISPLAY+"\nGüvenlik yaması: "+Build.VERSION.SECURITY_PATCH+"\nSadece üreticinin tam modele uygun güncellemesini kullanın. Bu uygulama firmware yüklemez.")
                     .setPositiveButton("Sistem güncellemesi",(d,w)->{
-                        try {startActivity(new Intent(Settings.ACTION_SYSTEM_UPDATE_SETTINGS));}
+                        try {
+                            Intent update = new Intent("android.settings.SYSTEM_UPDATE_SETTINGS");
+                            ResolveInfo best = null;
+                            for (ResolveInfo candidate : getPackageManager().queryIntentActivities(update, PackageManager.MATCH_SYSTEM_ONLY)) {
+                                if (candidate.activityInfo != null && (best == null || candidate.priority > best.priority)) best = candidate;
+                            }
+                            if (best == null) {open(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS));return;}
+                            update.setClassName(best.activityInfo.packageName, best.activityInfo.name);
+                            startActivity(update);
+                        }
                         catch(RuntimeException e){open(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS));}
                     }).setNegativeButton("Kapat",null).show();
               }
@@ -399,16 +444,29 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
-      - name: Package and verify
+      - name: Package and verify (stable signing)
+        env:
+          AZZY_KEYSTORE_B64: ${{ secrets.AZZY_KEYSTORE_B64 }}
+          AZZY_KEYSTORE_PASSWORD: ${{ secrets.AZZY_KEYSTORE_PASSWORD }}
         run: |
           mkdir -p output
-          cp launcher/app/build/outputs/apk/release/app-release.apk output/Azzy-TV-V2.2.apk
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs output/Azzy-TV-V2.2.apk
+          set -euo pipefail
+          : "${AZZY_KEYSTORE_B64:?Missing AZZY_KEYSTORE_B64 secret}"
+          : "${AZZY_KEYSTORE_PASSWORD:?Missing AZZY_KEYSTORE_PASSWORD secret}"
+          umask 077
+          ks=$(mktemp)
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$AZZY_KEYSTORE_B64" | base64 --decode > "$ks"
+          apk=launcher/app/build/outputs/apk/release/app-release.apk
+          if [ ! -f "$apk" ]; then apk=launcher/app/build/outputs/apk/release/app-release-unsigned.apk; fi
+          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -f 4 "$apk" "$RUNNER_TEMP/azzy-aligned.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias azzy --ks-pass env:AZZY_KEYSTORE_PASSWORD --key-pass env:AZZY_KEYSTORE_PASSWORD --out output/Azzy-TV-V2.3.0.apk "$RUNNER_TEMP/azzy-aligned.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs output/Azzy-TV-V2.3.0.apk
           git rev-parse HEAD > output/source-commit.txt
-          sha256sum output/Azzy-TV-V2.2.apk > output/SHA256.txt
+          sha256sum output/Azzy-TV-V2.3.0.apk > output/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Azzy-TV-V2.2
+          name: Azzy-TV-V2.3.0
           path: output/
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
@@ -419,11 +477,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: Azzy-TV-V2.2
+          name: Azzy-TV-V2.3.0
           path: output
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v22-$((220000 + GITHUB_RUN_NUMBER))"
-          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Azzy TV V2.2 - $GITHUB_RUN_NUMBER" --notes "USB APK. Android 8+. Azzy TV intro ve gelismis menu. Kurulum onay gerektirir; firmware degistirmez."
+          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Azzy TV V2.3.0 - $GITHUB_RUN_NUMBER" --notes "USB APK. Android 8+. Temiz Full HD intro, otomatik performans ve sabit imza. Kurulum onay gerektirir; firmware degistirmez."
