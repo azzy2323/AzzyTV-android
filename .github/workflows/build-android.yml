@@ -1,4 +1,4 @@
-name: Build Azzy TV V2.4.3
+name: Build Azzy TV V2.4.4
 on:
   workflow_dispatch:
     inputs:
@@ -111,18 +111,18 @@ jobs:
           assert t.count(marker)==1, 'Header focus code changed'
           t=t.replace(marker,marker+'''
                   findViewById(R.id.btnAzzyTools).setOnKeyListener(pillKeys);
-                  findViewById(R.id.btnAzzyTools).setOnClickListener(v -> startActivity(new Intent(this, OptimizerActivity.class)));
+                  findViewById(R.id.btnAzzyTools).setOnClickListener(v -> { AzzyIntro.internalMenu(this); startActivity(new Intent(this, OptimizerActivity.class)); });
           ''',1)
           marker='setContentView(R.layout.activity_main);';assert t.count(marker)==1
           t=t.replace(marker,'AzzyPerformance.apply(this);\n        '+marker,1)
           resume='super.onResume();'
           assert t.count(resume)==1, 'Resume hook changed'
           t=t.replace(resume,'AzzyPerformance.apply(this);\n        '+resume,1)
-          t=t.replace(resume,resume+'\n        AzzyIntro.schedule(this);\n        getWindow().getDecorView().postDelayed(() -> AzzyUpdaterActivity.autoCheck(this), 15000);',1)
+          t=t.replace(resume,resume+'\n        AzzyIntro.resumeHome(this);\n        getWindow().getDecorView().postDelayed(() -> AzzyUpdaterActivity.autoCheck(this), 15000);',1)
           marker='super.onPause();';assert t.count(marker)==1
-          t=t.replace(marker,marker+'\n        AzzyIntro.stop(this);',1);p.write_text(t)
+          t=t.replace(marker,marker+'\n        AzzyIntro.pauseHome(this);',1);p.write_text(t)
           g=Path('launcher/app/build.gradle');s=g.read_text();code=220000+int(os.environ['GITHUB_RUN_NUMBER']);s,n=re.subn(r'(?m)^([ \t]*)versionCode \d+[^\n]*$',lambda m:m[1]+'versionCode '+str(code),s,count=1);assert n==1
-          s,n=re.subn(r"(?m)^([ \t]*)versionName ['\"][^'\"]+['\"][^\n]*$",lambda m:m[1]+"versionName '2.4.3'",s,count=1);assert n==1;g.write_text(s)
+          s,n=re.subn(r"(?m)^([ \t]*)versionName ['\"][^'\"]+['\"][^\n]*$",lambda m:m[1]+"versionName '2.4.4'",s,count=1);assert n==1;g.write_text(s)
           with g.open('a') as out: out.write("\n\ndependencies { implementation 'org.videolan.android:libvlc-all:3.6.5' }\n")
           # Keep a single APK with both ARM ABIs, and extract native libraries on install.
           with g.open('a') as out:
@@ -135,10 +135,16 @@ jobs:
 
           import android.app.Activity;
           import android.app.Dialog;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
           import android.graphics.Color;
           import android.net.Uri;
+          import android.os.Build;
           import android.os.Handler;
           import android.os.Looper;
+          import android.os.PowerManager;
           import android.util.Log;
           import android.view.Gravity;
           import android.view.KeyEvent;
@@ -157,22 +163,66 @@ jobs:
               private static Runnable pending, timeout;
               private static final Handler handler = new Handler(Looper.getMainLooper());
 
-              static void schedule(Activity a) { enqueue(a, false); }
+              // Only a foreground Home may play an automatic intro. A sleeping TV
+              // can keep its Home activity alive without creating a new process.
+              private static Activity home;
+              private static Activity internalReturn;
+              private static BroadcastReceiver screenReceiver;
+
+              static void internalMenu(Activity a) { internalReturn=a; }
+              static void resumeHome(Activity a) {
+                  boolean skip=internalReturn==a;
+                  internalReturn=null;
+                  if(home!=a) {
+                      if(home!=null) pauseHome(home);
+                      home=a;
+                      played=skip;
+                      screenReceiver=new BroadcastReceiver() {
+                          @Override public void onReceive(Context c, Intent i) {
+                              if(home!=a) return;
+                              if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
+                                  stop(a); played=false;
+                              } else if(Intent.ACTION_SCREEN_ON.equals(i.getAction())) {
+                                  if(!played) enqueue(a,false);
+                              }
+                          }
+                      };
+                      IntentFilter filter=new IntentFilter();
+                      filter.addAction(Intent.ACTION_SCREEN_ON);
+                      filter.addAction(Intent.ACTION_SCREEN_OFF);
+                      try {
+                          if(Build.VERSION.SDK_INT>=33) a.registerReceiver(screenReceiver,filter,Context.RECEIVER_NOT_EXPORTED);
+                          else a.registerReceiver(screenReceiver,filter);
+                      } catch(RuntimeException e) { screenReceiver=null; Log.w("AzzyIntro","Screen receiver unavailable",e); }
+                  }
+                  if(!skip) enqueue(a,false);
+              }
+              static void pauseHome(Activity a) {
+                  if(home!=a) { stop(a); return; }
+                  if(screenReceiver!=null) {
+                      try { a.unregisterReceiver(screenReceiver); } catch(RuntimeException ignored) {}
+                  }
+                  screenReceiver=null; home=null; stop(a); played=false;
+              }
               static void preview(Activity a) { enqueue(a, true); }
+              private static boolean interactive(Activity a) {
+                  PowerManager pm=(PowerManager)a.getSystemService(Context.POWER_SERVICE);
+                  return pm==null || pm.isInteractive();
+              }
               private static boolean alive(Activity a) { return !a.isFinishing() && !a.isDestroyed(); }
               private static void cancelPending() {
                   if (pending != null) handler.removeCallbacks(pending);
                   pending = null; pendingOwner = null;
               }
               private static void enqueue(Activity a, boolean preview) {
-                  if (!alive(a) || dialog != null || (!preview && (played || !a.getSharedPreferences("azzy_intro",0).getBoolean("enabled",true)))) return;
+                  if (!alive(a) || dialog != null || (!preview && (home!=a || played || !a.getSharedPreferences("azzy_intro",0).getBoolean("enabled",true)))) return;
                   cancelPending(); pendingOwner=a;
                   pending=new Runnable() {
                       int attempts;
                       @Override public void run() {
-                          if (pendingOwner != a || !alive(a)) { cancelPending(); return; }
-                          if (!a.hasWindowFocus() || !a.getWindow().getDecorView().isShown()) {
-                              if (++attempts < 30) handler.postDelayed(this,200);
+                          if (pendingOwner != a || !alive(a) || (!preview && home!=a)) { cancelPending(); return; }
+                          if (!interactive(a) || !a.hasWindowFocus() || !a.getWindow().getDecorView().isShown()) {
+                              if (++attempts < 75) handler.postDelayed(this,200);
                               else { Log.w("AzzyIntro","Window not ready; intro deferred"); cancelPending(); }
                               return;
                           }
@@ -182,7 +232,7 @@ jobs:
                   handler.postDelayed(pending,250);
               }
               private static void show(Activity a, boolean preview) {
-                  if (!alive(a) || dialog != null || (!preview && played)) return;
+                  if (!alive(a) || dialog != null || (!preview && (home!=a || played || !interactive(a)))) return;
                   if (!preview && !a.getSharedPreferences("azzy_intro",0).getBoolean("enabled",true)) return;
                   try {
                       owner=a;
@@ -564,7 +614,7 @@ jobs:
                   URL u=new URL(address);
                   for(int i=0;i<6;i++){
                       if(!trusted(u))throw new IOException("Güvenilmeyen indirme adresi");
-                      HttpURLConnection c=(HttpURLConnection)u.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","AzzyTV-Updater/2.4.3");c.setRequestProperty("Accept",api?"application/vnd.github+json":"application/octet-stream");
+                      HttpURLConnection c=(HttpURLConnection)u.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","AzzyTV-Updater/2.4.4");c.setRequestProperty("Accept",api?"application/vnd.github+json":"application/octet-stream");
                       int code;
                       try{code=c.getResponseCode();}catch(IOException e){c.disconnect();throw e;}
                       if(code==200)return c;
@@ -789,38 +839,38 @@ jobs:
           apk=launcher/app/build/outputs/apk/release/app-release.apk
           if [ ! -f "$apk" ]; then apk=launcher/app/build/outputs/apk/release/app-release-unsigned.apk; fi
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -p -f 4 "$apk" "$RUNNER_TEMP/azzy-aligned.apk"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias azzy --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks-pass env:AZZY_KEYSTORE_PASSWORD --key-pass env:AZZY_KEYSTORE_PASSWORD --out output/Azzy-TV-V2.4.3.apk "$RUNNER_TEMP/azzy-aligned.apk"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs output/Azzy-TV-V2.4.3.apk
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --min-sdk-version 33 --max-sdk-version 33 output/Azzy-TV-V2.4.3.apk
-          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c -p 4 output/Azzy-TV-V2.4.3.apk
-          unzip -tq output/Azzy-TV-V2.4.3.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias azzy --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks-pass env:AZZY_KEYSTORE_PASSWORD --key-pass env:AZZY_KEYSTORE_PASSWORD --out output/Azzy-TV-V2.4.4.apk "$RUNNER_TEMP/azzy-aligned.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs output/Azzy-TV-V2.4.4.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --min-sdk-version 33 --max-sdk-version 33 output/Azzy-TV-V2.4.4.apk
+          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c -p 4 output/Azzy-TV-V2.4.4.apk
+          unzip -tq output/Azzy-TV-V2.4.4.apk
           python3 - <<'VERIFYINTRO'
           from pathlib import Path
           import zipfile, hashlib
           root=Path('launcher/app/src/main/res/raw')
-          with zipfile.ZipFile('output/Azzy-TV-V2.4.3.apk') as apk:
+          with zipfile.ZipFile('output/Azzy-TV-V2.4.4.apk') as apk:
               for name in ('azzy_intro.mp4','azzy_intro_compat.mp4'):
                   data=(root/name).read_bytes()
                   digest=hashlib.sha256(data).digest()
                   assert any(hashlib.sha256(apk.read(e)).digest()==digest for e in apk.infolist() if e.file_size==len(data)), 'Missing or changed intro: '+name
                   print('Verified intro:',name)
           VERIFYINTRO
-          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging output/Azzy-TV-V2.4.3.apk > "$RUNNER_TEMP/azzy-badging.txt"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging output/Azzy-TV-V2.4.4.apk > "$RUNNER_TEMP/azzy-badging.txt"
           grep -E "^launchable-activity: name='com\.gathin\.tvhome\.MainActivity'" "$RUNNER_TEMP/azzy-badging.txt"
-          unzip -l output/Azzy-TV-V2.4.3.apk > "$RUNNER_TEMP/azzy-entries.txt"
+          unzip -l output/Azzy-TV-V2.4.4.apk > "$RUNNER_TEMP/azzy-entries.txt"
           for abi in armeabi-v7a arm64-v8a; do
             grep -F "lib/$abi/libvlc.so" "$RUNNER_TEMP/azzy-entries.txt"
           done
           grep -Fx "sdkVersion:'26'" "$RUNNER_TEMP/azzy-badging.txt"
           cp "$RUNNER_TEMP/azzy-badging.txt" output/APK-compatibility.txt
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs output/Azzy-TV-V2.4.3.apk >> output/APK-compatibility.txt
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs output/Azzy-TV-V2.4.4.apk >> output/APK-compatibility.txt
           cp launcher/app/src/main/assets/azzy-licenses/* output/
           git rev-parse HEAD > output/source-commit.txt
-          rm -f output/Azzy-TV-V2.4.3.apk.idsig
-          sha256sum output/Azzy-TV-V2.4.3.apk > output/SHA256.txt
+          rm -f output/Azzy-TV-V2.4.4.apk.idsig
+          sha256sum output/Azzy-TV-V2.4.4.apk > output/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Azzy-TV-V2.4.3
+          name: Azzy-TV-V2.4.4
           path: output/
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
@@ -831,11 +881,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: Azzy-TV-V2.4.3
+          name: Azzy-TV-V2.4.4
           path: output
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v22-$((220000 + GITHUB_RUN_NUMBER))"
-          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Azzy TV V2.4.3 - $GITHUB_RUN_NUMBER" --notes "Android 8+. Tek APK ARM32/ARM64, Android 13 imza dogrulamasi. Dahili APK guncelleme, SHA-256 ve imza kontrolu, Medya Merkezi (LibVLC), Full HD intro ve 720p uyumluluk alternatifi, sabit imza. Kurulum onay gerektirir; firmware degistirmez."
+          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Azzy TV V2.4.4 - $GITHUB_RUN_NUMBER" --notes "Android 8+. Tek APK ARM32/ARM64, Android 13 imza dogrulamasi. Dahili APK guncelleme, SHA-256 ve imza kontrolu, Medya Merkezi (LibVLC), Full HD intro ve 720p uyumluluk alternatifi, ana ekrana donus ve uyku modundan uyanma intro duzeltmesi, sabit imza. Kurulum onay gerektirir; firmware degistirmez."
