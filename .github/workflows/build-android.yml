@@ -1,4 +1,4 @@
-name: Build Azzy TV V2.4.1
+name: Build Azzy TV V2.4.2
 on:
   workflow_dispatch:
     inputs:
@@ -112,8 +112,11 @@ jobs:
           marker='super.onPause();';assert t.count(marker)==1
           t=t.replace(marker,marker+'\n        AzzyIntro.stop(this);',1);p.write_text(t)
           g=Path('launcher/app/build.gradle');s=g.read_text();code=220000+int(os.environ['GITHUB_RUN_NUMBER']);s,n=re.subn(r'(?m)^([ \t]*)versionCode \d+[^\n]*$',lambda m:m[1]+'versionCode '+str(code),s,count=1);assert n==1
-          s,n=re.subn(r"(?m)^([ \t]*)versionName ['\"][^'\"]+['\"][^\n]*$",lambda m:m[1]+"versionName '2.4.1'",s,count=1);assert n==1;g.write_text(s)
+          s,n=re.subn(r"(?m)^([ \t]*)versionName ['\"][^'\"]+['\"][^\n]*$",lambda m:m[1]+"versionName '2.4.2'",s,count=1);assert n==1;g.write_text(s)
           with g.open('a') as out: out.write("\n\ndependencies { implementation 'org.videolan.android:libvlc-all:3.6.5' }\n")
+          # Keep a single APK with both ARM ABIs, and extract native libraries on install.
+          with g.open('a') as out:
+              out.write("\nandroid {\n    defaultConfig { ndk { abiFilters.clear(); abiFilters.addAll(['armeabi-v7a', 'arm64-v8a']) } }\n    splits { abi { enable false } }\n    packagingOptions { jniLibs { useLegacyPackaging true } }\n}\n")
           rules=g.parent/'proguard-rules.pro'
           with rules.open('a') as out: out.write('\n# LibVLC JNI bindings\n-keep class org.videolan.libvlc.** { *; }\n')
           PYCODE
@@ -497,7 +500,7 @@ jobs:
                   URL u=new URL(address);
                   for(int i=0;i<6;i++){
                       if(!trusted(u))throw new IOException("Güvenilmeyen indirme adresi");
-                      HttpURLConnection c=(HttpURLConnection)u.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","AzzyTV-Updater/2.4.1");c.setRequestProperty("Accept",api?"application/vnd.github+json":"application/octet-stream");
+                      HttpURLConnection c=(HttpURLConnection)u.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","AzzyTV-Updater/2.4.2");c.setRequestProperty("Accept",api?"application/vnd.github+json":"application/octet-stream");
                       int code;
                       try{code=c.getResponseCode();}catch(IOException e){c.disconnect();throw e;}
                       if(code==200)return c;
@@ -721,20 +724,28 @@ jobs:
           printf '%s' "$AZZY_KEYSTORE_B64" | base64 --decode > "$ks"
           apk=launcher/app/build/outputs/apk/release/app-release.apk
           if [ ! -f "$apk" ]; then apk=launcher/app/build/outputs/apk/release/app-release-unsigned.apk; fi
-          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -f 4 "$apk" "$RUNNER_TEMP/azzy-aligned.apk"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias azzy --ks-pass env:AZZY_KEYSTORE_PASSWORD --key-pass env:AZZY_KEYSTORE_PASSWORD --out output/Azzy-TV-V2.4.1.apk "$RUNNER_TEMP/azzy-aligned.apk"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs output/Azzy-TV-V2.4.1.apk
-          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging output/Azzy-TV-V2.4.1.apk > "$RUNNER_TEMP/azzy-badging.txt"
+          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -p -f 4 "$apk" "$RUNNER_TEMP/azzy-aligned.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias azzy --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks-pass env:AZZY_KEYSTORE_PASSWORD --key-pass env:AZZY_KEYSTORE_PASSWORD --out output/Azzy-TV-V2.4.2.apk "$RUNNER_TEMP/azzy-aligned.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs output/Azzy-TV-V2.4.2.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --min-sdk-version 33 --max-sdk-version 33 output/Azzy-TV-V2.4.2.apk
+          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c -p 4 output/Azzy-TV-V2.4.2.apk
+          unzip -tq output/Azzy-TV-V2.4.2.apk
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging output/Azzy-TV-V2.4.2.apk > "$RUNNER_TEMP/azzy-badging.txt"
           grep -E "^launchable-activity: name='com\.gathin\.tvhome\.MainActivity'" "$RUNNER_TEMP/azzy-badging.txt"
-          unzip -l output/Azzy-TV-V2.4.1.apk > "$RUNNER_TEMP/azzy-entries.txt"
-          grep -E 'lib/(armeabi-v7a|arm64-v8a)/libvlc\.so' "$RUNNER_TEMP/azzy-entries.txt"
+          unzip -l output/Azzy-TV-V2.4.2.apk > "$RUNNER_TEMP/azzy-entries.txt"
+          for abi in armeabi-v7a arm64-v8a; do
+            grep -F "lib/$abi/libvlc.so" "$RUNNER_TEMP/azzy-entries.txt"
+          done
+          grep -Fx "sdkVersion:'26'" "$RUNNER_TEMP/azzy-badging.txt"
+          cp "$RUNNER_TEMP/azzy-badging.txt" output/APK-compatibility.txt
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs output/Azzy-TV-V2.4.2.apk >> output/APK-compatibility.txt
           cp launcher/app/src/main/assets/azzy-licenses/* output/
           git rev-parse HEAD > output/source-commit.txt
-          rm -f output/Azzy-TV-V2.4.1.apk.idsig
-          sha256sum output/Azzy-TV-V2.4.1.apk > output/SHA256.txt
+          rm -f output/Azzy-TV-V2.4.2.apk.idsig
+          sha256sum output/Azzy-TV-V2.4.2.apk > output/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Azzy-TV-V2.4.1
+          name: Azzy-TV-V2.4.2
           path: output/
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
@@ -745,11 +756,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: Azzy-TV-V2.4.1
+          name: Azzy-TV-V2.4.2
           path: output
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v22-$((220000 + GITHUB_RUN_NUMBER))"
-          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Azzy TV V2.4.1 - $GITHUB_RUN_NUMBER" --notes "Android 8+. Dahili APK guncelleme, SHA-256 ve imza kontrolu, Medya Merkezi (LibVLC), Full HD intro, sabit imza. Kurulum onay gerektirir; firmware degistirmez."
+          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Azzy TV V2.4.2 - $GITHUB_RUN_NUMBER" --notes "Android 8+. Tek APK ARM32/ARM64, Android 13 imza dogrulamasi. Dahili APK guncelleme, SHA-256 ve imza kontrolu, Medya Merkezi (LibVLC), Full HD intro, sabit imza. Kurulum onay gerektirir; firmware degistirmez."
