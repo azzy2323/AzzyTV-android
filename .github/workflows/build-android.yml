@@ -1,4 +1,4 @@
-name: Build Azzy TV V2.4.0
+name: Build Azzy TV V2.4.1
 on:
   workflow_dispatch:
     inputs:
@@ -59,6 +59,7 @@ jobs:
           s=s.replace('</application>','<activity android:name=".OptimizerActivity" android:exported="false" android:screenOrientation="landscape" />\n    </application>',1);m.write_text(s)
           manifest=m.read_text()
           manifest=manifest.replace('</application>','<activity android:name=".AzzyMediaActivity" android:exported="false" android:screenOrientation="landscape" />\n    </application>',1)
+          manifest=manifest.replace('</application>', '<activity android:name=".AzzyUpdaterActivity" android:exported="false" android:screenOrientation="landscape" />\n        <provider android:name=".AzzyUpdateProvider" android:authorities="${applicationId}.azzyupdates" android:exported="false" android:grantUriPermissions="true" />\n    </application>',1)
           m.write_text(manifest)
           # Make the installed app discoverable without altering its HOME role.
           import xml.etree.ElementTree as ET
@@ -107,10 +108,11 @@ jobs:
           resume='super.onResume();'
           assert t.count(resume)==1, 'Resume hook changed'
           t=t.replace(resume,'AzzyPerformance.apply(this);\n        '+resume,1)
+          t=t.replace(resume,resume+'\n        getWindow().getDecorView().postDelayed(() -> AzzyUpdaterActivity.autoCheck(this), 5000);',1)
           marker='super.onPause();';assert t.count(marker)==1
           t=t.replace(marker,marker+'\n        AzzyIntro.stop(this);',1);p.write_text(t)
           g=Path('launcher/app/build.gradle');s=g.read_text();code=220000+int(os.environ['GITHUB_RUN_NUMBER']);s,n=re.subn(r'(?m)^([ \t]*)versionCode \d+[^\n]*$',lambda m:m[1]+'versionCode '+str(code),s,count=1);assert n==1
-          s,n=re.subn(r"(?m)^([ \t]*)versionName ['\"][^'\"]+['\"][^\n]*$",lambda m:m[1]+"versionName '2.4.0'",s,count=1);assert n==1;g.write_text(s)
+          s,n=re.subn(r"(?m)^([ \t]*)versionName ['\"][^'\"]+['\"][^\n]*$",lambda m:m[1]+"versionName '2.4.1'",s,count=1);assert n==1;g.write_text(s)
           with g.open('a') as out: out.write("\n\ndependencies { implementation 'org.videolan.android:libvlc-all:3.6.5' }\n")
           rules=g.parent/'proguard-rules.pro'
           with rules.open('a') as out: out.write('\n# LibVLC JNI bindings\n-keep class org.videolan.libvlc.** { *; }\n')
@@ -449,24 +451,139 @@ jobs:
                       }catch(RuntimeException e){Toast.makeText(this,"TV izin vermedi. Varsa yedeği geri yükleyin.",Toast.LENGTH_LONG).show();}
                   }).setNegativeButton("Vazgeç",null).show();
               }
-              private void checkUpdate(){
-                  new Thread(()->{
-                      String result; boolean newer=false;
-                      java.net.HttpURLConnection c=null;
-                      try{
-                          c=(java.net.HttpURLConnection)new java.net.URL("https://api.github.com/repos/azzy2323/AzzyTV-android/releases/latest").openConnection();
-                          c.setConnectTimeout(7000);c.setReadTimeout(7000);c.setRequestProperty("Accept","application/vnd.github+json");
-                          StringBuilder b=new StringBuilder();try(java.io.BufferedReader r=new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream(),"UTF-8"))){String s;while((s=r.readLine())!=null){b.append(s);if(b.length()>262144)throw new java.io.IOException("Yanıt çok büyük");}}
-                          String tag=new org.json.JSONObject(b.toString()).getString("tag_name");
-                          int remote=Integer.parseInt(tag.replaceFirst("^v(?:21|22)-",""));
-                          int local=getPackageManager().getPackageInfo(getPackageName(),0).versionCode;
-                          newer=remote>local; result=newer?"Yeni sürüm var: "+tag:"Yayınlanan güncel sürümdesiniz.";
-                      }catch(Exception e){result="Güncelleme kontrol edilemedi. GitHub yayınlarını açabilirsiniz.";}finally{if(c!=null)c.disconnect();}
-                      final String message=result;runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())new AlertDialog.Builder(this).setTitle("Güncelleme").setMessage(message).setPositiveButton("Yayınları aç",(d,w)->web("https://github.com/azzy2323/AzzyTV-android/releases")).setNegativeButton("Kapat",null).show();});
-                  }).start();
-              }
+              private void checkUpdate(){open(new Intent(this,AzzyUpdaterActivity.class));}
           }
           TVSOURCE
+          cat > launcher/app/src/main/java/com/gathin/tvhome/AzzyUpdaterActivity.java <<'AZZYUPDATER'
+          package com.gathin.tvhome;
+          
+          import android.app.Activity;
+          import android.content.ClipData;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.PackageInfo;
+          import android.content.pm.PackageManager;
+          import android.content.pm.Signature;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.StateListDrawable;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.View;
+          import android.widget.*;
+          import org.json.*;
+          import java.io.*;
+          import java.net.*;
+          import java.security.MessageDigest;
+          import java.util.*;
+          import java.util.concurrent.atomic.AtomicBoolean;
+          import java.util.regex.*;
+          
+          public final class AzzyUpdaterActivity extends Activity {
+              private static final String REPO="azzy2323/AzzyTV-android";
+              private static final String API="https://api.github.com/repos/"+REPO+"/releases/latest";
+              private static final long LIMIT=512L*1024*1024;
+              private static final AtomicBoolean AUTO=new AtomicBoolean(false), DOWNLOADING=new AtomicBoolean(false);
+              private static final Pattern TAG=Pattern.compile("v(?:21|22)-(\\d+)");
+              private static final Pattern APK=Pattern.compile("Azzy-TV-V\\d+\\.\\d+\\.\\d+\\.apk");
+              private TextView status, notes; private ProgressBar bar; private Button check, download, install, cancel;
+              private Release release; private File ready; private volatile boolean cancelled, dead; private boolean busy;
+              static final class Release {int code; long size; String title,notes,apk,hashUrl,name,digest;}
+              private static int version(Context c) throws Exception {return c.getPackageManager().getPackageInfo(c.getPackageName(),0).versionCode;}
+              private static boolean trusted(URL u){String h=u.getHost().toLowerCase(Locale.ROOT);return "https".equals(u.getProtocol())&&(u.getPort()==-1||u.getPort()==443)&&u.getUserInfo()==null&&(h.equals("github.com")||h.equals("api.github.com")||h.equals("release-assets.githubusercontent.com")||h.equals("objects.githubusercontent.com"));}
+              private static HttpURLConnection connect(String address,boolean api) throws IOException {
+                  URL u=new URL(address);
+                  for(int i=0;i<6;i++){
+                      if(!trusted(u))throw new IOException("Güvenilmeyen indirme adresi");
+                      HttpURLConnection c=(HttpURLConnection)u.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","AzzyTV-Updater/2.4.1");c.setRequestProperty("Accept",api?"application/vnd.github+json":"application/octet-stream");
+                      int code;
+                      try{code=c.getResponseCode();}catch(IOException e){c.disconnect();throw e;}
+                      if(code==200)return c;
+                      if(code==301||code==302||code==303||code==307||code==308){String next=c.getHeaderField("Location");c.disconnect();if(next==null)throw new IOException("Yönlendirme eksik");u=new URL(u,next);continue;}
+                      c.disconnect();if(code==404&&api)throw new IOException("Herkese açık Releases yayını bulunamadı");throw new IOException("Sunucu hatası: HTTP "+code);
+                  }throw new IOException("Çok fazla yönlendirme");
+              }
+              private static String read(String url,boolean api,int limit) throws IOException {
+                  HttpURLConnection c=connect(url,api);
+                  try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                      byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>limit)throw new IOException("Yanıt sınırı aşıldı");out.write(b,0,n);}return out.toString("UTF-8");
+                  }finally{c.disconnect();}
+              }
+              private static Release latest(Context ctx) throws Exception {
+                  JSONObject j=new JSONObject(read(API,true,1024*1024));
+                  if(j.optBoolean("draft")||j.optBoolean("prerelease"))throw new IOException("Kararlı yayın bulunamadı");
+                  Matcher m=TAG.matcher(j.getString("tag_name"));if(!m.matches())throw new IOException("Yayın sürüm etiketi uyumsuz");
+                  Release r=new Release();r.code=Integer.parseInt(m.group(1));r.title=j.optString("name",j.getString("tag_name"));r.notes=j.optString("body","");
+                  if(r.code<=version(ctx))return r;
+                  JSONArray a=j.getJSONArray("assets");
+                  for(int i=0;i<a.length();i++){JSONObject f=a.getJSONObject(i);String name=f.getString("name");if(!"uploaded".equals(f.optString("state")))continue;
+                      if(APK.matcher(name).matches()){if(r.apk!=null)throw new IOException("Birden çok APK bulundu");r.name=name;r.apk=f.getString("browser_download_url");r.size=f.getLong("size");r.digest=f.optString("digest","");}
+                      if("SHA256.txt".equals(name))r.hashUrl=f.getString("browser_download_url");
+                  }
+                  if(r.apk==null||r.hashUrl==null||r.size<=0||r.size>LIMIT)throw new IOException("APK veya SHA256.txt yayında eksik");
+                  String prefix="https://github.com/"+REPO+"/releases/download/"+j.getString("tag_name")+"/";
+                  if(!r.apk.equals(prefix+r.name)||!r.hashUrl.equals(prefix+"SHA256.txt"))throw new IOException("Yayın dosya adresi uyumsuz");
+                  return r;
+              }
+              // One background check per process, at most daily after a successful check.
+              static void autoCheck(Activity home){
+                  Context ctx=home.getApplicationContext();android.content.SharedPreferences p=ctx.getSharedPreferences("azzy_updates",0);
+                  long last=p.getLong("last_check",0),now=System.currentTimeMillis();if(now>=last&&now-last<86400000L)return;
+                  if(!AUTO.compareAndSet(false,true))return;
+                  java.lang.ref.WeakReference<Activity> ref=new java.lang.ref.WeakReference<>(home);
+                  new Thread(()->{try{Release r=latest(ctx);int local=version(ctx);p.edit().putLong("last_check",System.currentTimeMillis()).apply();if(r.code>local&&p.getInt("notified",0)!=r.code){Activity a=ref.get();if(a!=null)a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()&&a.hasWindowFocus()){Toast.makeText(a,"Azzy TV güncellemesi var. Gelişmiş Menü → Güncellemeler",Toast.LENGTH_LONG).show();p.edit().putInt("notified",r.code).apply();}});}}catch(Exception ignored){}}).start();
+              }
+              private int dp(int n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
+              private GradientDrawable shape(int color){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(9));return d;}
+              private TextView label(LinearLayout root,String s,int size){TextView t=new TextView(this);t.setText(s);t.setTextColor(Color.WHITE);t.setTextSize(size);t.setPadding(0,dp(6),0,dp(6));root.addView(t);return t;}
+              private Button button(LinearLayout root,String name,Runnable r){Button b=new Button(this);b.setText(name);b.setTextColor(Color.WHITE);b.setAllCaps(false);b.setTextSize(17);StateListDrawable d=new StateListDrawable();GradientDrawable f=shape(0xff631e2a);f.setStroke(dp(2),Color.WHITE);d.addState(new int[]{android.R.attr.state_focused},f);d.addState(new int[]{},shape(0xff21191b));b.setBackground(d);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(52));lp.setMargins(0,dp(4),0,dp(4));root.addView(b,lp);b.setOnClickListener(v->r.run());return b;}
+              @Override public void onCreate(Bundle state){super.onCreate(state);ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff460a13,0xff080808,0xff030303}));LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(28),dp(18),dp(28),dp(24));scroll.addView(root);setContentView(scroll);label(root,"Azzy TV / Güncelleme Merkezi",26);
+                  try{label(root,"Mevcut sürüm: "+getPackageManager().getPackageInfo(getPackageName(),0).versionName,17);}catch(Exception ignored){}
+                  status=label(root,"",20);notes=label(root,"",16);bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(100);root.addView(bar,new LinearLayout.LayoutParams(-1,dp(18)));bar.setVisibility(View.GONE);
+                  check=button(root,"Güncellemeleri kontrol et",this::refresh);download=button(root,"İndir ve doğrula",this::startDownload);install=button(root,"Güncellemeyi kur",this::installReady);cancel=button(root,"İndirmeyi iptal et",()->{cancelled=true;status.setText("İptal ediliyor…");});button(root,"‹ Geri",this::finish);download.setVisibility(View.GONE);install.setVisibility(View.GONE);cancel.setVisibility(View.GONE);check.requestFocus();refresh();}
+              private void ui(Runnable r){runOnUiThread(()->{if(!dead&&!isFinishing()&&!isDestroyed())r.run();});}
+              private String error(Exception e){return e.getMessage()==null?"İşlem tamamlanamadı":e.getMessage();}
+              private void refresh(){if(busy)return;busy=true;check.setEnabled(false);download.setVisibility(View.GONE);install.setVisibility(View.GONE);ready=null;release=null;notes.setText("");bar.setVisibility(View.GONE);status.setText("Güncellemeler kontrol ediliyor…");new Thread(()->{try{Release r=latest(this);boolean newer=r.code>version(this);ui(()->{release=r;status.setText(newer?"Yeni sürüm bulundu: "+r.title:"Yayınlanan güncel sürümdesiniz.");if(newer){notes.setText(r.notes.substring(0,Math.min(2000,r.notes.length()))+"\nBoyut: "+String.format(Locale.US,"%.1f MB",r.size/1048576.0));download.setVisibility(View.VISIBLE);download.requestFocus();}});}catch(Exception e){ui(()->status.setText("Kontrol başarısız: "+error(e)));}finally{ui(()->{busy=false;check.setEnabled(true);});}}).start();}
+              private static String hex(byte[] b){StringBuilder s=new StringBuilder();for(byte x:b)s.append(String.format(Locale.ROOT,"%02x",x&255));return s.toString();}
+              private static Set<String> signers(PackageInfo p) throws Exception {Signature[] ss;if(Build.VERSION.SDK_INT>=28){if(p.signingInfo==null)throw new IOException("İmza bilgisi okunamadı");ss=p.signingInfo.getApkContentsSigners();}else ss=p.signatures;if(ss==null||ss.length==0)throw new IOException("İmza bulunamadı");Set<String> result=new HashSet<>();for(Signature s:ss)result.add(hex(MessageDigest.getInstance("SHA-256").digest(s.toByteArray())));return result;}
+              private void verifyPackage(File f,Release r) throws Exception {PackageManager pm=getPackageManager();int flags=Build.VERSION.SDK_INT>=28?PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES;PackageInfo a=pm.getPackageArchiveInfo(f.getAbsolutePath(),flags),b=pm.getPackageInfo(getPackageName(),flags);if(a==null||!getPackageName().equals(a.packageName)||a.versionCode!=r.code||a.versionCode<=b.versionCode)throw new IOException("APK paket adı veya sürümü uyumsuz");if(!signers(a).equals(signers(b)))throw new IOException("APK imzası mevcut Azzy TV ile eşleşmiyor");if(a.applicationInfo!=null&&a.applicationInfo.minSdkVersion>Build.VERSION.SDK_INT)throw new IOException("Yeni sürüm bu Android sürümüyle uyumlu değil");}
+              private void startDownload(){if(busy||release==null)return;if(!DOWNLOADING.compareAndSet(false,true)){status.setText("Başka bir indirme devam ediyor.");return;}final Release r=release;busy=true;cancelled=false;check.setEnabled(false);download.setVisibility(View.GONE);install.setVisibility(View.GONE);cancel.setVisibility(View.VISIBLE);cancel.requestFocus();bar.setProgress(0);bar.setVisibility(View.VISIBLE);status.setText("İndirme hazırlanıyor…");new Thread(()->{File part=null;try{
+                  String raw=read(r.hashUrl,false,65536);String expected=null;for(String line:raw.split("\\r?\\n")){Matcher m=Pattern.compile("^([a-fA-F0-9]{64})\\s+\\*?(?:output/)?"+Pattern.quote(r.name)+"\\s*$").matcher(line);if(m.matches()){if(expected!=null)throw new IOException("Birden çok sağlama değeri");expected=m.group(1).toLowerCase(Locale.ROOT);}}
+                  if(expected==null)throw new IOException("SHA-256 kaydı bulunamadı");if(r.digest.startsWith("sha256:")&&!r.digest.substring(7).equalsIgnoreCase(expected))throw new IOException("Yayın SHA-256 değerleri farklı");
+                  File dir=new File(getCacheDir(),"azzy_updates");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("İndirme klasörü açılamadı");if(dir.getUsableSpace()<r.size+16L*1024*1024)throw new IOException("Depolama alanı yetersiz");
+                  part=File.createTempFile("download-",".part",dir);MessageDigest sha=MessageDigest.getInstance("SHA-256");HttpURLConnection c=connect(r.apk,false);long total=0;int last=-1;
+                  try(InputStream in=c.getInputStream();FileOutputStream out=new FileOutputStream(part)){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){if(cancelled||dead)throw new IOException("İndirme iptal edildi");total+=n;if(total>r.size||total>LIMIT)throw new IOException("APK boyutu uyumsuz");out.write(b,0,n);sha.update(b,0,n);int percent=(int)(total*100/r.size);if(percent!=last){last=percent;ui(()->{bar.setProgress(percent);status.setText("İndiriliyor… %"+percent);});}}out.getFD().sync();}finally{c.disconnect();}
+                  if(total!=r.size||!expected.equals(hex(sha.digest())))throw new IOException("SHA-256 veya boyut doğrulaması başarısız");if(cancelled||dead)throw new IOException("İndirme iptal edildi");ui(()->status.setText("APK imzası kontrol ediliyor…"));
+                  File target=new File(dir,"verified-"+r.code+".apk");if(target.exists()&&!target.delete())throw new IOException("Eski indirme kaldırılamadı");if(!part.renameTo(target))throw new IOException("APK kaydedilemedi");part=null;
+                  try{verifyPackage(target,r);if(cancelled||dead)throw new IOException("İndirme iptal edildi");}catch(Exception e){target.delete();throw e;}
+                  final File verified=target;ui(()->{ready=verified;bar.setProgress(100);status.setText("Doğrulama başarılı. Kuruluma hazır.");install.setVisibility(View.VISIBLE);install.requestFocus();});
+                  }catch(Exception e){ui(()->{status.setText(error(e));download.setVisibility(View.VISIBLE);download.requestFocus();});}finally{if(part!=null)part.delete();DOWNLOADING.set(false);ui(()->{busy=false;check.setEnabled(true);cancel.setVisibility(View.GONE);});}}).start();}
+              private void installReady(){if(ready==null||!ready.isFile()){status.setText("APK bulunamadı. Yeniden indirin.");return;}try{if(!getPackageManager().canRequestPackageInstalls()){startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));status.setText("Kurulum iznini verin ve geri dönüp Güncellemeyi kur düğmesine basın.");return;}Uri uri=Uri.parse("content://"+getPackageName()+".azzyupdates/"+ready.getName());Intent i=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive");i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);i.setClipData(ClipData.newRawUri("Azzy TV APK",uri));startActivity(i);status.setText("Android kurulum ekranında güncellemeyi onaylayın.");}catch(Exception e){status.setText("Kurulum ekranı açılamadı. TV kısıtlaması olabilir; USB ile kurmayı deneyin.");}}
+              @Override protected void onDestroy(){dead=true;cancelled=true;super.onDestroy();}
+          }
+          AZZYUPDATER
+          cat > launcher/app/src/main/java/com/gathin/tvhome/AzzyUpdateProvider.java <<'AZZYPROVIDER'
+          package com.gathin.tvhome;
+          import android.content.*;
+          import android.database.Cursor;
+          import android.database.MatrixCursor;
+          import android.net.Uri;
+          import android.os.ParcelFileDescriptor;
+          import android.provider.OpenableColumns;
+          import java.io.*;
+          public final class AzzyUpdateProvider extends ContentProvider {
+              @Override public boolean onCreate(){return true;}
+              private File file(Uri u)throws FileNotFoundException{String name=u.getLastPathSegment();if(u.getPathSegments().size()!=1||name==null||!name.matches("verified-[0-9]+\\.apk"))throw new FileNotFoundException();File f=new File(new File(getContext().getCacheDir(),"azzy_updates"),name);if(!f.isFile())throw new FileNotFoundException();return f;}
+              @Override public String getType(Uri u){return "application/vnd.android.package-archive";}
+              @Override public ParcelFileDescriptor openFile(Uri u,String mode)throws FileNotFoundException{if(!"r".equals(mode))throw new FileNotFoundException();return ParcelFileDescriptor.open(file(u),ParcelFileDescriptor.MODE_READ_ONLY);}
+              @Override public Cursor query(Uri u,String[] projection,String selection,String[] args,String sort){try{File f=file(u);String[] cols=projection==null?new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE}:projection;MatrixCursor c=new MatrixCursor(cols);Object[] values=new Object[cols.length];for(int i=0;i<cols.length;i++){if(OpenableColumns.DISPLAY_NAME.equals(cols[i]))values[i]="Azzy-TV-update.apk";else if(OpenableColumns.SIZE.equals(cols[i]))values[i]=f.length();}c.addRow(values);return c;}catch(FileNotFoundException e){return null;}}
+              @Override public Uri insert(Uri u,ContentValues v){throw new UnsupportedOperationException();}
+              @Override public int update(Uri u,ContentValues v,String s,String[] a){throw new UnsupportedOperationException();}
+              @Override public int delete(Uri u,String s,String[] a){throw new UnsupportedOperationException();}
+          }
+          AZZYPROVIDER
           cat > launcher/app/src/main/java/com/gathin/tvhome/AzzyMediaActivity.java <<'AZZYMEDIA'
           package com.gathin.tvhome;
 
@@ -605,19 +722,19 @@ jobs:
           apk=launcher/app/build/outputs/apk/release/app-release.apk
           if [ ! -f "$apk" ]; then apk=launcher/app/build/outputs/apk/release/app-release-unsigned.apk; fi
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -f 4 "$apk" "$RUNNER_TEMP/azzy-aligned.apk"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias azzy --ks-pass env:AZZY_KEYSTORE_PASSWORD --key-pass env:AZZY_KEYSTORE_PASSWORD --out output/Azzy-TV-V2.4.0.apk "$RUNNER_TEMP/azzy-aligned.apk"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs output/Azzy-TV-V2.4.0.apk
-          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging output/Azzy-TV-V2.4.0.apk > "$RUNNER_TEMP/azzy-badging.txt"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias azzy --ks-pass env:AZZY_KEYSTORE_PASSWORD --key-pass env:AZZY_KEYSTORE_PASSWORD --out output/Azzy-TV-V2.4.1.apk "$RUNNER_TEMP/azzy-aligned.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs output/Azzy-TV-V2.4.1.apk
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging output/Azzy-TV-V2.4.1.apk > "$RUNNER_TEMP/azzy-badging.txt"
           grep -E "^launchable-activity: name='com\.gathin\.tvhome\.MainActivity'" "$RUNNER_TEMP/azzy-badging.txt"
-          unzip -l output/Azzy-TV-V2.4.0.apk > "$RUNNER_TEMP/azzy-entries.txt"
+          unzip -l output/Azzy-TV-V2.4.1.apk > "$RUNNER_TEMP/azzy-entries.txt"
           grep -E 'lib/(armeabi-v7a|arm64-v8a)/libvlc\.so' "$RUNNER_TEMP/azzy-entries.txt"
           cp launcher/app/src/main/assets/azzy-licenses/* output/
           git rev-parse HEAD > output/source-commit.txt
-          rm -f output/Azzy-TV-V2.4.0.apk.idsig
-          sha256sum output/Azzy-TV-V2.4.0.apk > output/SHA256.txt
+          rm -f output/Azzy-TV-V2.4.1.apk.idsig
+          sha256sum output/Azzy-TV-V2.4.1.apk > output/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Azzy-TV-V2.4.0
+          name: Azzy-TV-V2.4.1
           path: output/
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
@@ -628,11 +745,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: Azzy-TV-V2.4.0
+          name: Azzy-TV-V2.4.1
           path: output
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v22-$((220000 + GITHUB_RUN_NUMBER))"
-          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Azzy TV V2.4.0 - $GITHUB_RUN_NUMBER" --notes "USB APK. Android 8+. Medya Merkezi (LibVLC), temiz Full HD intro, otomatik performans ve sabit imza. Kurulum onay gerektirir; firmware degistirmez."
+          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Azzy TV V2.4.1 - $GITHUB_RUN_NUMBER" --notes "Android 8+. Dahili APK guncelleme, SHA-256 ve imza kontrolu, Medya Merkezi (LibVLC), Full HD intro, sabit imza. Kurulum onay gerektirir; firmware degistirmez."
