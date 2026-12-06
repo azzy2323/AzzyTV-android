@@ -187,13 +187,6 @@ Hataları, önerilerinizi ve uyumluluk sorunlarını GitHub üzerinden bildirebi
 
 [GitHub Issues](https://github.com/azzy2323/AzzyTV-android/issues)
 
-## 📄 Kaynak ve Lisans
-
-Azzy TV, [Gathin23/CleanYourTV](https://github.com/Gathin23/cleanyourtv) projesini temel alan bağımsız bir uyarlamadır.
-
-Orijinal projenin lisansı ve telif bildirimleri geçerlidir.
-
-[Orijinal proje lisansı](https://github.com/Gathin23/cleanyourtv/blob/main/LICENSE)
 
 ---
 
