@@ -566,11 +566,29 @@ jobs:
           This notice is not a complete third-party license compliance bundle.
           Before public distribution, include all applicable license texts and corresponding source/relinking materials as required by the licenses of the distributed binaries.
           AZZYLICENSE
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@017a9effdb900e5b5b2fddfb590a105619dca3c3 # v4.4.2
       - name: Build APK
         working-directory: launcher
         run: |
+          set -euo pipefail
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          log="$RUNNER_TEMP/azzy-gradle-build.log"
+          for attempt in 1 2 3; do
+            if ./gradlew assembleRelease --no-daemon --max-workers=2 --console=plain 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eiq 'status code 429|HTTP[^0-9]*429|Too Many Requests' "$log"; then
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo '::error::Maven Central still rate-limited the build after 3 attempts.'
+              exit 1
+            fi
+            delay=$((attempt * 90))
+            echo "::warning::HTTP 429 detected; retrying after ${delay}s."
+            sleep "$delay"
+          done
       - name: Package and verify (stable signing)
         env:
           AZZY_KEYSTORE_B64: ${{ secrets.AZZY_KEYSTORE_B64 }}
